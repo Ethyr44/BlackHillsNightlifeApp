@@ -556,6 +556,8 @@ export const CONSUMABLE_CATALOG = {
     }
 };
 
+const inFlightRewardGuards = new Set();
+
 export function getTodayBlackHillsKey() {
     const bh = getBlackHillsDate();
     const y = bh.getFullYear();
@@ -564,10 +566,20 @@ export function getTodayBlackHillsKey() {
     return `${y}-${m}-${d}`;
 }
 
+export function getBlackHillsDayStartUtcIso() {
+    const now = new Date();
+    const bhNow = new Date(now.toLocaleString('en-US', { timeZone: 'America/Denver' }));
+    const offsetMs = now.getTime() - bhNow.getTime();
+    const bhMidnight = new Date(bhNow.getFullYear(), bhNow.getMonth(), bhNow.getDate(), 0, 0, 0, 0);
+    return new Date(bhMidnight.getTime() + offsetMs).toISOString();
+}
+
 /**
  * Awards Action/Event-based Lifestyle Points (L$) to a user.
  * Automatically applies & decrements active gem multipliers (Ruby/Emerald/Diamond).
  * Multiplier bonuses NEVER apply to consumed items (those use consumeInventoryAsset).
+ * Protected against concurrent double-triggers via in-memory lock, localStorage cache,
+ * profiles.details.reward_guards, and (for daily login) server-side notification audit.
  */
 export async function awardLifestylePoints(supabase, userId, baseAmount, options = {}) {
     if (!supabase || !userId || !baseAmount || baseAmount <= 0) {
@@ -580,87 +592,148 @@ export async function awardLifestylePoints(supabase, userId, baseAmount, options
         emitToast = true
     } = options;
 
-    const { data: profile, error: fetchErr } = await supabase
-        .from('profiles')
-        .select('id, lifestyle_points, active_multiplier, multiplier_uses_left, details')
-        .eq('id', userId)
-        .maybeSingle();
+    const lockId = guardKey ? `lp:${userId}:${guardKey}` : null;
+    const localGuardKey = guardKey ? `bhnl_reward_guard_${userId}_${guardKey}` : null;
 
-    if (fetchErr || !profile) {
-        return { awarded: 0, error: fetchErr };
+    // Layer 1 & 2: Synchronous in-flight mutex + device localStorage check
+    if (lockId) {
+        if (inFlightRewardGuards.has(lockId)) {
+            return { awarded: 0, skipped: true };
+        }
+        if (typeof window !== 'undefined' && localGuardKey && localStorage.getItem(localGuardKey)) {
+            return { awarded: 0, skipped: true };
+        }
+        inFlightRewardGuards.add(lockId);
     }
 
-    const details = { ...(profile.details || {}) };
-    const rewardGuards = { ...(details.reward_guards || {}) };
+    try {
+        const { data: profile, error: fetchErr } = await supabase
+            .from('profiles')
+            .select('id, lifestyle_points, active_multiplier, multiplier_uses_left, details')
+            .eq('id', userId)
+            .maybeSingle();
 
-    if (guardKey && rewardGuards[guardKey]) {
-        return { awarded: 0, skipped: true };
-    }
+        if (fetchErr || !profile) {
+            return { awarded: 0, error: fetchErr };
+        }
 
-    let multUses = Number(profile.multiplier_uses_left || 0);
-    let activeMult = Number(profile.active_multiplier || 1);
-    let appliedMult = 1;
+        const details = { ...(profile.details || {}) };
+        const rewardGuards = { ...(details.reward_guards || {}) };
+        const isDailyLogin = typeof guardKey === 'string' && guardKey.startsWith('daily_login_');
+        const dailyDayKey = isDailyLogin ? guardKey.slice('daily_login_'.length) : null;
 
-    if (applyMultiplier && multUses > 0 && activeMult > 1) {
-        appliedMult = activeMult;
-        multUses -= 1;
-        if (multUses <= 0) {
-            multUses = 0;
-            activeMult = 1;
+        // Layer 3: Database profile guard check
+        if (
+            (guardKey && rewardGuards[guardKey]) ||
+            (isDailyLogin && details.last_daily_login_day === dailyDayKey)
+        ) {
+            if (typeof window !== 'undefined' && localGuardKey) {
+                localStorage.setItem(localGuardKey, 'claimed');
+            }
+            return { awarded: 0, skipped: true };
+        }
+
+        // Layer 4: Independent server-side daily login audit in notifications table
+        // Ensures even if profiles.details was modified/reset, a user STILL only receives 1 daily bonus per day
+        if (isDailyLogin) {
+            const dayStartIso = getBlackHillsDayStartUtcIso();
+            const { data: existingDailyNotifs } = await supabase
+                .from('notifications')
+                .select('id')
+                .eq('user_id', userId)
+                .ilike('content', '%Daily Login Bonus%')
+                .gte('created_at', dayStartIso)
+                .limit(1);
+
+            if (existingDailyNotifs && existingDailyNotifs.length > 0) {
+                rewardGuards[guardKey] = new Date().toISOString();
+                details.reward_guards = rewardGuards;
+                details.last_daily_login_day = dailyDayKey;
+                await supabase.from('profiles').update({ details }).eq('id', userId);
+                if (typeof window !== 'undefined' && localGuardKey) {
+                    localStorage.setItem(localGuardKey, 'claimed');
+                }
+                return { awarded: 0, skipped: true };
+            }
+        }
+
+        let multUses = Number(profile.multiplier_uses_left || 0);
+        let activeMult = Number(profile.active_multiplier || 1);
+        let appliedMult = 1;
+
+        if (applyMultiplier && multUses > 0 && activeMult > 1) {
+            appliedMult = activeMult;
+            multUses -= 1;
+            if (multUses <= 0) {
+                multUses = 0;
+                activeMult = 1;
+            }
+        }
+
+        const finalAward = Math.round(baseAmount * appliedMult);
+        const newLp = Number(profile.lifestyle_points || 0) + finalAward;
+
+        if (guardKey) {
+            rewardGuards[guardKey] = new Date().toISOString();
+            details.reward_guards = rewardGuards;
+        }
+        if (isDailyLogin && dailyDayKey) {
+            details.last_daily_login_day = dailyDayKey;
+        }
+
+        const { error: updateErr } = await supabase
+            .from('profiles')
+            .update({
+                lifestyle_points: newLp,
+                active_multiplier: activeMult,
+                multiplier_uses_left: multUses,
+                details
+            })
+            .eq('id', userId);
+
+        if (updateErr) {
+            return { awarded: 0, error: updateErr };
+        }
+
+        if (typeof window !== 'undefined' && localGuardKey) {
+            localStorage.setItem(localGuardKey, 'claimed');
+        }
+
+        const displayTitle = appliedMult > 1 ? `${title} (${appliedMult}x Boost!)` : title;
+
+        // Insert a persistent notification for every L$ reward earned
+        await supabase
+            .from('notifications')
+            .insert([
+                {
+                    user_id: userId,
+                    title: `💰 +${finalAward} L$ Earned!`,
+                    content: `${displayTitle} — +${finalAward} L$ added to your balance.`
+                }
+            ])
+            .then(() => {})
+            .catch(() => {});
+
+        if (emitToast && typeof window !== 'undefined') {
+            window.dispatchEvent(
+                new CustomEvent('bhnl-reward-earned', {
+                    detail: { title: displayTitle, points: `${finalAward} L$` }
+                })
+            );
+        }
+
+        return {
+            awarded: finalAward,
+            appliedMultiplier: appliedMult,
+            remainingUses: multUses,
+            newTotal: newLp,
+            updatedDetails: details
+        };
+    } finally {
+        if (lockId) {
+            inFlightRewardGuards.delete(lockId);
         }
     }
-
-    const finalAward = Math.round(baseAmount * appliedMult);
-    const newLp = Number(profile.lifestyle_points || 0) + finalAward;
-
-    if (guardKey) {
-        rewardGuards[guardKey] = new Date().toISOString();
-        details.reward_guards = rewardGuards;
-    }
-
-    const { error: updateErr } = await supabase
-        .from('profiles')
-        .update({
-            lifestyle_points: newLp,
-            active_multiplier: activeMult,
-            multiplier_uses_left: multUses,
-            details
-        })
-        .eq('id', userId);
-
-    if (updateErr) {
-        return { awarded: 0, error: updateErr };
-    }
-
-    const displayTitle = appliedMult > 1 ? `${title} (${appliedMult}x Boost!)` : title;
-
-    // Insert a persistent notification for every L$ reward earned
-    await supabase
-        .from('notifications')
-        .insert([
-            {
-                user_id: userId,
-                title: `💰 +${finalAward} L$ Earned!`,
-                content: `${displayTitle} — +${finalAward} L$ added to your balance.`
-            }
-        ])
-        .then(() => {})
-        .catch(() => {});
-
-    if (emitToast && typeof window !== 'undefined') {
-        window.dispatchEvent(
-            new CustomEvent('bhnl-reward-earned', {
-                detail: { title: displayTitle, points: `${finalAward} L$` }
-            })
-        );
-    }
-
-    return {
-        awarded: finalAward,
-        appliedMultiplier: appliedMult,
-        remainingUses: multUses,
-        newTotal: newLp
-    };
 }
 
 /**
@@ -677,60 +750,74 @@ export async function awardKSocialPoints(supabase, userId, pointsToAdd, options 
         emitToast = false
     } = options;
 
-    const { data: profile, error: fetchErr } = await supabase
-        .from('profiles')
-        .select('id, league_monthly, league_all_time, details')
-        .eq('id', userId)
-        .maybeSingle();
-
-    if (fetchErr || !profile) {
-        return { awarded: 0, error: fetchErr };
+    const lockId = guardKey ? `ks:${userId}:${guardKey}` : null;
+    if (lockId) {
+        if (inFlightRewardGuards.has(lockId)) {
+            return { awarded: 0, skipped: true };
+        }
+        inFlightRewardGuards.add(lockId);
     }
 
-    const details = { ...(profile.details || {}) };
-    const rewardGuards = { ...(details.reward_guards || {}) };
+    try {
+        const { data: profile, error: fetchErr } = await supabase
+            .from('profiles')
+            .select('id, league_monthly, league_all_time, details')
+            .eq('id', userId)
+            .maybeSingle();
 
-    if (guardKey && rewardGuards[guardKey]) {
-        return { awarded: 0, skipped: true };
-    }
+        if (fetchErr || !profile) {
+            return { awarded: 0, error: fetchErr };
+        }
 
-    if (guardKey) {
-        rewardGuards[guardKey] = new Date().toISOString();
-        details.reward_guards = rewardGuards;
-    }
+        const details = { ...(profile.details || {}) };
+        const rewardGuards = { ...(details.reward_guards || {}) };
 
-    if (clearMicrophoneBuff && details.active_buffs?.microphone) {
-        details.active_buffs = {
-            ...details.active_buffs,
-            microphone: false
-        };
-    }
+        if (guardKey && rewardGuards[guardKey]) {
+            return { awarded: 0, skipped: true };
+        }
 
-    const newMonthly = Number(profile.league_monthly || 0) + pointsToAdd;
-    const newAllTime = Number(profile.league_all_time || 0) + pointsToAdd;
+        if (guardKey) {
+            rewardGuards[guardKey] = new Date().toISOString();
+            details.reward_guards = rewardGuards;
+        }
 
-    const { error: updateErr } = await supabase
-        .from('profiles')
-        .update({
-            league_monthly: newMonthly,
-            league_all_time: newAllTime,
-            details
-        })
-        .eq('id', userId);
+        if (clearMicrophoneBuff && details.active_buffs?.microphone) {
+            details.active_buffs = {
+                ...details.active_buffs,
+                microphone: false
+            };
+        }
 
-    if (updateErr) {
-        return { awarded: 0, error: updateErr };
-    }
+        const newMonthly = Number(profile.league_monthly || 0) + pointsToAdd;
+        const newAllTime = Number(profile.league_all_time || 0) + pointsToAdd;
 
-    if (emitToast && typeof window !== 'undefined') {
-        window.dispatchEvent(
-            new CustomEvent('bhnl-reward-earned', {
-                detail: { title, points: `${pointsToAdd} KSocial PTS` }
+        const { error: updateErr } = await supabase
+            .from('profiles')
+            .update({
+                league_monthly: newMonthly,
+                league_all_time: newAllTime,
+                details
             })
-        );
-    }
+            .eq('id', userId);
 
-    return { awarded: pointsToAdd, newMonthly, newAllTime };
+        if (updateErr) {
+            return { awarded: 0, error: updateErr };
+        }
+
+        if (emitToast && typeof window !== 'undefined') {
+            window.dispatchEvent(
+                new CustomEvent('bhnl-reward-earned', {
+                    detail: { title, points: `${pointsToAdd} KSocial PTS` }
+                })
+            );
+        }
+
+        return { awarded: pointsToAdd, newMonthly, newAllTime };
+    } finally {
+        if (lockId) {
+            inFlightRewardGuards.delete(lockId);
+        }
+    }
 }
 
 /**

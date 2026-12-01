@@ -105,7 +105,8 @@ export default function Settings({ currentUser, setCurrentUser }) {
     window.dispatchEvent(new CustomEvent('bhnl-theme-change', { detail: nextMode }))
 
     if (currentUser?.id) {
-      const updatedDetails = { ...(currentUser?.details || {}), theme_mode: nextMode }
+      const { data: freshProf } = await supabase.from('profiles').select('details').eq('id', currentUser.id).maybeSingle()
+      const updatedDetails = { ...(freshProf?.details || currentUser?.details || {}), theme_mode: nextMode }
       await supabase.from('profiles').update({ details: updatedDetails }).eq('id', currentUser.id)
       if (setCurrentUser) {
         setCurrentUser({ ...currentUser, details: updatedDetails })
@@ -233,7 +234,8 @@ export default function Settings({ currentUser, setCurrentUser }) {
     setEmailNotificationsEnabled(nextState)
     localStorage.setItem('bhnl_email_notifications_enabled', String(nextState))
 
-    const updatedDetails = { ...(currentUser?.details || {}), email_notifications: nextState }
+    const { data: freshProf } = await supabase.from('profiles').select('details').eq('id', currentUser.id).maybeSingle()
+    const updatedDetails = { ...(freshProf?.details || currentUser?.details || {}), email_notifications: nextState }
     const { error } = await supabase
       .from('profiles')
       .update({ email_notifications: nextState, details: updatedDetails })

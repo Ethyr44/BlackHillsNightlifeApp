@@ -416,9 +416,15 @@ export default function LegalAgreementGate({ currentUser, onAccepted }) {
         setSaving(true)
         setErrorMsg('')
 
+        const { data: freshProfile } = await supabase
+            .from('profiles')
+            .select('details')
+            .eq('id', currentUser.id)
+            .maybeSingle()
+
         const legalPayload = buildLegalAcceptancePayload()
         const nextDetails = {
-            ...(currentUser.details || {}),
+            ...(freshProfile?.details || currentUser.details || {}),
             legal_acceptance: legalPayload
         }
 

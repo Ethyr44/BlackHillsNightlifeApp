@@ -160,10 +160,12 @@ function MainApp() {
       return () => window.removeEventListener('bhnl-reward-earned', handleRewardEvent)
   }, [])
 
-  const fetchUser = async () => {
-    if (session?.user?.id) {
+  const sessionUserId = session?.user?.id || null;
+
+  const fetchUser = async (uid = sessionUserId) => {
+    if (uid) {
       const nowIso = new Date().toISOString();
-      const { data } = await supabase.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
+      const { data } = await supabase.from('profiles').select('*').eq('id', uid).maybeSingle();
       if (data) {
         if (data.details?.theme_mode && !localStorage.getItem('bhnl_theme_mode')) {
           localStorage.setItem('bhnl_theme_mode', data.details.theme_mode);
@@ -171,15 +173,22 @@ function MainApp() {
           window.dispatchEvent(new CustomEvent('bhnl-theme-change', { detail: data.details.theme_mode }));
         }
         setCurrentUser({ ...data, last_active: nowIso });
-        supabase.from('profiles').update({ last_active: nowIso }).eq('id', session.user.id).then(() => {});
+        supabase.from('profiles').update({ last_active: nowIso }).eq('id', uid).then(() => {});
 
-        // Award +50 L$ per daily login (once per Black Hills calendar day)
+        // Award +50 L$ per daily login (strictly once per Black Hills calendar day)
         if ((data.onboarding_complete || data.onboarding_completed) && data.account_type !== 'Temp/Guest') {
             const todayKey = getTodayBlackHillsKey()
-            awardLifestylePoints(supabase, session.user.id, 50, {
+            const rewardRes = await awardLifestylePoints(supabase, uid, 50, {
                 title: 'Daily Login Bonus!',
                 guardKey: `daily_login_${todayKey}`
             })
+            if (rewardRes?.updatedDetails) {
+                setCurrentUser(prev => prev ? {
+                    ...prev,
+                    lifestyle_points: rewardRes.newTotal ?? prev.lifestyle_points,
+                    details: rewardRes.updatedDetails
+                } : prev)
+            }
         }
         
         if (joinSessionId && !isGuestMode) {
@@ -204,18 +213,18 @@ function MainApp() {
   }, [])
 
   useEffect(() => {
-    if (session) fetchUser();
+    if (sessionUserId) fetchUser(sessionUserId);
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && session?.user?.id) {
+      if (document.visibilityState === 'visible' && sessionUserId) {
         const nowIso = new Date().toISOString();
-        supabase.from('profiles').update({ last_active: nowIso }).eq('id', session.user.id).then(() => {});
-        supabase.from('profiles').select('*').eq('id', session.user.id).maybeSingle()
+        supabase.from('profiles').update({ last_active: nowIso }).eq('id', sessionUserId).then(() => {});
+        supabase.from('profiles').select('*').eq('id', sessionUserId).maybeSingle()
           .then(({ data }) => { if (data) setCurrentUser({ ...data, last_active: nowIso }); });
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [session])
+  }, [sessionUserId])
 
   useEffect(() => {
     const view = searchParams.get('view')

@@ -7,7 +7,7 @@ import ProfileHost from './ProfileHost'
 import ProfilePerformer from './ProfilePerformer'
 import { GRADIENTS } from './themeConstants'
 import { toast } from './GlobalToast'
-import { awardLifestylePoints } from './utils'
+import { awardLifestylePoints, getUserLevelInfo } from './utils'
 
 const SongBook = lazy(() => import('./Songbook'))
 
@@ -177,7 +177,21 @@ export default function PublicProfile({ entity, onClose, currentUser, onViewEnti
         </button>
 
         <div className="rounded-3xl p-8 flex flex-col items-center text-center relative overflow-hidden mb-8 border-2 shadow-2xl transition-all duration-500" style={{ backgroundColor: '#090812', borderColor: dynamicPrimary, boxShadow: `0 0 40px ${dynamicPrimary}44, inset 0 0 30px ${dynamicPrimary}44` }}>
-            <img src={entity.profile_pic || `https://api.dicebear.com/7.x/bottts/svg?seed=${entity.name || entity.username}`} decoding="async" className="w-36 h-36 rounded-full border-4 bg-black object-cover relative z-10 shadow-2xl" style={{ borderColor: dynamicPrimary, boxShadow: `0 0 25px ${dynamicPrimary}88` }} alt="Profile" referrerPolicy="no-referrer" onError={(e) => { e.target.onerror = null; e.target.src = `https://api.dicebear.com/7.x/bottts/svg?seed=${entity.name || entity.username}` }} />
+            <div className="relative inline-block z-10">
+              <img src={entity.profile_pic || `https://api.dicebear.com/7.x/bottts/svg?seed=${entity.name || entity.username}`} decoding="async" className="w-36 h-36 rounded-full border-4 bg-black object-cover relative z-10 shadow-2xl" style={{ borderColor: dynamicPrimary, boxShadow: `0 0 25px ${dynamicPrimary}88` }} alt="Profile" referrerPolicy="no-referrer" onError={(e) => { e.target.onerror = null; e.target.src = `https://api.dicebear.com/7.x/bottts/svg?seed=${entity.name || entity.username}` }} />
+              {!isPage && (() => {
+                const { level: userLevel, lifetimeXp, nextLevelXp } = getUserLevelInfo(entity)
+                return (
+                  <span
+                    title={`${lifetimeXp.toLocaleString()} / ${nextLevelXp.toLocaleString()} L$ XP`}
+                    className="absolute top-1 -right-8 px-2.5 py-0.5 rounded-full text-xs font-extrabold tracking-wide text-amber-200 border border-amber-400/60 shadow-[0_2px_12px_rgba(245,197,66,0.45)] z-20 whitespace-nowrap"
+                    style={{ background: 'linear-gradient(135deg, #1b2238, #0c1224)' }}
+                  >
+                    Lvl {userLevel}
+                  </span>
+                )
+              })()}
+            </div>
             
             <h2 className="text-5xl font-['Bebas_Neue'] tracking-wider mt-6 z-10 text-white relative" style={{ textShadow: `0 0 15px ${dynamicPrimary}, 0 0 30px ${dynamicPrimary}` }}>
                 {entity.name || entity.username}
@@ -188,7 +202,7 @@ export default function PublicProfile({ entity, onClose, currentUser, onViewEnti
             </div>
 
             {!isPage && recentPost && (
-                <div className="bg-black/50 border border-white/10 px-4 py-3 rounded-xl w-full max-w-sm relative z-10 backdrop-blur-md mb-6">
+                <div className="bg-black/50 border border-white/10 px-4 py-3 rounded-xl w-full max-w-sm relative z-10 backdrop-blur-md mb-6 no-text-outline">
                     <p className="text-gray-200 text-xs italic font-medium break-words">"<Linkify text={recentPost.content} />"</p>
                 </div>
             )}

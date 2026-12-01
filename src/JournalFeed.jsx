@@ -76,7 +76,7 @@ export default function JournalFeed({ currentUser }) {
             )}
         </div>
 
-        <div className="flex-1 bg-gradient-to-b from-[#090812] to-black p-4 overflow-y-auto flex flex-col-reverse hide-scrollbar shadow-inner relative">
+        <div className="flex-1 bg-gradient-to-b from-[#090812] to-black p-4 overflow-y-auto flex flex-col-reverse hide-scrollbar shadow-inner relative no-text-outline">
             {loading ? <div className="text-center text-blue-500 text-xs py-10 uppercase tracking-widest font-bold animate-pulse">Decrypting local frequencies...</div> : (
                 entries.length === 0 ? <div className="text-center text-gray-600 text-xs py-10 uppercase tracking-widest font-bold">No active transmissions in the last 48 hours.</div> :
                 entries.map((entry, index) => {

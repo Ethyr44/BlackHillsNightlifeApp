@@ -10,6 +10,7 @@ import {
   parseEventBlackHillsDate,
   doesEventOccurOnDate,
   getEventCategory,
+  applyXpProgressToDetails,
 } from './utils'
 
 // Generates coordinates guaranteed to be 25ft–85ft (within 100ft) of a venue
@@ -489,6 +490,8 @@ export default function Map({ currentUser, onViewEntity }) {
                newGems[gem] = (newGems[gem] || 0) + amt
           }
 
+          const giftXp = applyXpProgressToDetails(p, finalLpEarned)
+
           await supabase.from('profiles').update({
               lifestyle_points: newLp,
               active_multiplier: activeMult,
@@ -496,7 +499,8 @@ export default function Map({ currentUser, onViewEntity }) {
               cur_wood: newWood,
               cur_stone: newStone,
               cur_iron: newIron,
-              inv_gems: newGems
+              inv_gems: newGems,
+              details: giftXp.details
           }).eq('id', currentUser.id)
 
           const updatedClaimers = [...(activeGift.claimed_by || []), currentUser.id]
@@ -507,12 +511,20 @@ export default function Map({ currentUser, onViewEntity }) {
           setActiveGift(null)
           setClaiming(false)
 
-          // 🟢 FIX: Trigger Notification for GeoGift
-          await supabase.from('notifications').insert([{
+          // 🟢 FIX: Trigger Notification for GeoGift (+ Level Up if triggered)
+          const giftNotifs = [{
               user_id: currentUser.id,
               title: 'Cache Claimed!',
               content: `You discovered a GeoGift and earned +${finalLpEarned} L$!`
-          }])
+          }]
+          if (giftXp.leveledUp) {
+              giftNotifs.push({
+                  user_id: currentUser.id,
+                  title: `⭐ Level Up! Lvl ${giftXp.nextLevel}`,
+                  content: `You reached Lvl ${giftXp.nextLevel} (${giftXp.nextLifetimeXp.toLocaleString()} total L$ XP)!`
+              })
+          }
+          await supabase.from('notifications').insert(giftNotifs)
       }, (err) => {
           alert("Radar Offline. Ensure location services are enabled to claim Geo-Gifts.")
           setClaiming(false)
@@ -548,18 +560,44 @@ export default function Map({ currentUser, onViewEntity }) {
                       alert(`✅ Welcome back to ${venue.name}! You earned 22 L$ for Linking.`)
                   }
                   
+                  // Advance RPG Level XP for Venue Link L$ earned
+                  const earnedLinkLp = Number(pointsEarned || 22)
+                  let linkXp = null
+                  const { data: freshLinkProf } = await supabase
+                      .from('profiles')
+                      .select('id, lifestyle_points, details')
+                      .eq('id', currentUser.id)
+                      .maybeSingle()
+                  if (freshLinkProf) {
+                      // link_venue already added earnedLinkLp to lifestyle_points, so pass pre-link baseline
+                      const baselineProf = {
+                          ...freshLinkProf,
+                          lifestyle_points: Math.max(0, Number(freshLinkProf.lifestyle_points || 0) - earnedLinkLp)
+                      }
+                      linkXp = applyXpProgressToDetails(baselineProf, earnedLinkLp)
+                      await supabase.from('profiles').update({ details: linkXp.details }).eq('id', currentUser.id)
+                  }
+
                   // 🟢 NEW: Log the check-in for the Live Counter
                   await supabase.from('venue_checkins').insert([{
                       user_id: currentUser.id,
                       venue_name: venue.name
                   }])
               
-              // 🟢 FIX: Trigger Notification for Engagement
-              await supabase.from('notifications').insert([{
-                  user_id: currentUser.id,
-                  title: 'Location Linked',
-                  content: `You earned +${pointsEarned || 22} L$ for checking into ${venue.name}!`
-              }])
+                  // 🟢 FIX: Trigger Notification for Engagement (+ Level Up if triggered)
+                  const linkNotifs = [{
+                      user_id: currentUser.id,
+                      title: 'Location Linked',
+                      content: `You earned +${earnedLinkLp} L$ for checking into ${venue.name}!`
+                  }]
+                  if (linkXp?.leveledUp) {
+                      linkNotifs.push({
+                          user_id: currentUser.id,
+                          title: `⭐ Level Up! Lvl ${linkXp.nextLevel}`,
+                          content: `You reached Lvl ${linkXp.nextLevel} (${linkXp.nextLifetimeXp.toLocaleString()} total L$ XP)!`
+                      })
+                  }
+                  await supabase.from('notifications').insert(linkNotifs)
               }
               setLinkingVenue(false)
           },

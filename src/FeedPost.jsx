@@ -555,7 +555,7 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
 
       {/* Post Content */}
       {item.data.content && (
-        <div className="px-4 pb-3 text-sm" style={{ color: 'rgba(255,255,255,0.85)' }}>
+        <div className="px-4 pb-3 text-sm no-text-outline" style={{ color: 'rgba(255,255,255,0.85)' }}>
           <Linkify text={item.data.content} />
         </div>
       )}
@@ -703,7 +703,7 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
                       </button>
 
                       {cleanText && (
-                        <div className="text-xs" style={{ color: 'rgba(255,255,255,0.78)' }}>
+                        <div className="text-xs no-text-outline" style={{ color: 'rgba(255,255,255,0.78)' }}>
                           <Linkify text={cleanText} />
                         </div>
                       )}

@@ -3,12 +3,14 @@ import { supabase } from './supabaseClient'
 import SongRow from './SongRow'
 import Setlist from './Setlist'
 import Repertoire from './Repertoire'
+import SongMenuModal, { SongKebabButton } from './SongMenuModal'
 
 export default function SongBook({ currentUser, profileUser, isOwnProfile = true, embedded = false }) {
   const [searchQuery, setSearchQuery] = useState('')
   const [results, setResults] = useState([])
   const [loading, setLoading] = useState(false)
   const [setlistTrigger, setSetlistTrigger] = useState(0)
+  const [menuSong, setMenuSong] = useState(null)
 
   useEffect(() => {
     let isMounted = true
@@ -22,17 +24,6 @@ export default function SongBook({ currentUser, profileUser, isOwnProfile = true
     }, 400)
     return () => { isMounted = false; clearTimeout(t) }
   }, [searchQuery])
-
-  const handleSaveToVault = async (songId, songTitle, category) => {
-    const { error } = await supabase.from('user_songs').insert([{ user_id: currentUser.id, song_id: songId, category }])
-    if (error) {
-      if (error.code === '23505') alert(`"${songTitle}" is already in your Repertoire!`)
-      else alert('Error saving song.')
-    } else {
-      alert(`Added "${songTitle}" to your ${category}!`)
-      setSetlistTrigger(prev => prev + 1)
-    }
-  }
 
   const handleSuggestSong = async (song) => {
     if (isOwnProfile) return
@@ -67,13 +58,13 @@ export default function SongBook({ currentUser, profileUser, isOwnProfile = true
             {embedded ? 'Suggest a Song' : 'Global Songbook'}
           </h2>
           {!embedded && (
-            <p className="text-white/40 text-xs text-center">Search the full catalog</p>
+            <p className="text-white/40 text-xs text-center">Search the full catalog · Tap ⋮ on any song for options</p>
           )}
         </div>
 
         {/* Search */}
         <div className={embedded ? '' : 'p-4'}>
-          <div className="relative mb-4">
+          <div className="relative mb-4 no-text-outline">
             <div className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/30">
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
@@ -102,13 +93,9 @@ export default function SongBook({ currentUser, profileUser, isOwnProfile = true
                 artist={song.artist}
                 actions={
                   isOwnProfile ? (
-                    <>
-                      <button onClick={() => handleSaveToVault(song.id, song.title, 'Fave')} className="flex-1 sm:flex-none bg-amber-500/10 text-amber-400 border border-amber-500/20 hover:bg-amber-500/20 py-2 px-3 rounded-xl text-[10px] font-bold uppercase tracking-widest transition-all">🌟 Fave</button>
-                      <button onClick={() => handleSaveToVault(song.id, song.title, 'To Sing')} className="flex-1 sm:flex-none bg-[#4f8cff]/10 text-[#4f8cff] border border-[#4f8cff]/20 hover:bg-[#4f8cff]/20 py-2 px-3 rounded-xl text-[10px] font-bold uppercase tracking-widest transition-all">🎤 Queue</button>
-                      <button onClick={() => handleSaveToVault(song.id, song.title, 'Sung')} className="flex-1 sm:flex-none bg-white/[0.04] text-white/50 border border-white/[0.08] hover:bg-white/[0.07] py-2 px-3 rounded-xl text-[10px] font-bold uppercase tracking-widest transition-all">🕒 Sung</button>
-                    </>
+                    <SongKebabButton onClick={() => setMenuSong(song)} />
                   ) : (
-                    <button onClick={() => handleSuggestSong(song)} className="flex-1 sm:flex-none bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 py-2 px-3 rounded-xl text-[10px] font-bold uppercase tracking-widest transition-all">Suggest</button>
+                    <button onClick={() => handleSuggestSong(song)} className="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 py-2 px-3 rounded-xl text-[10px] font-bold uppercase tracking-widest transition-all">Suggest</button>
                   )
                 }
               />
@@ -131,6 +118,15 @@ export default function SongBook({ currentUser, profileUser, isOwnProfile = true
           userId={currentUser.id} isOwner={true} canSuggest={false}
           currentUser={currentUser} profileUser={currentUser}
           trigger={setlistTrigger} setTrigger={setSetlistTrigger}
+        />
+      )}
+
+      {menuSong && (
+        <SongMenuModal
+          song={menuSong}
+          userId={currentUser?.id}
+          onClose={() => setMenuSong(null)}
+          onChanged={() => setSetlistTrigger(prev => prev + 1)}
         />
       )}
     </div>

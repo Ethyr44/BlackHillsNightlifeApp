@@ -154,7 +154,7 @@ export default function GlobalHeader({
             setShowSuggestions(false)
             executeSearch(e)
           }}
-          className="flex-1 min-w-0 relative"
+          className="flex-1 min-w-0 relative no-text-outline"
         >
           <div className="relative flex items-center">
             <svg className="absolute left-3 w-[14px] h-[14px] text-white/30 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>

@@ -558,6 +558,73 @@ export const CONSUMABLE_CATALOG = {
 
 const inFlightRewardGuards = new Set();
 
+/**
+ * Computes RPG Level & XP info for a user profile.
+ * Every 1000 L$ earned = +1 Level (starts at Lvl 1).
+ * Level NEVER decreases even if the user spends L$ in the Shop.
+ */
+export function getUserLevelInfo(profile) {
+    const details = profile?.details || {};
+    const storedXp = Number(details.total_lp_earned || 0);
+    const currentLp = Number(profile?.lifestyle_points || 0);
+    const lifetimeXp = Math.max(storedXp, currentLp, 0);
+    const computedLevel = Math.floor(lifetimeXp / 1000) + 1;
+    const storedLevel = Number(details.rpg_level || 1);
+    const level = Math.max(storedLevel, computedLevel, 1);
+    const xpIntoCurrentLevel = lifetimeXp % 1000;
+    const nextLevelXp = level * 1000;
+    return { level, lifetimeXp, xpIntoCurrentLevel, nextLevelXp };
+}
+
+/**
+ * Advances lifetime L$ XP and RPG level inside a profile's details JSONB.
+ * Strictly monotonic: total_lp_earned and rpg_level can only increase.
+ */
+export function applyXpProgressToDetails(profile, earnedLp, baseDetails = null) {
+    const details = { ...(baseDetails || profile?.details || {}) };
+    const prevInfo = getUserLevelInfo({ ...profile, details });
+    const gained = Math.max(0, Number(earnedLp || 0));
+    const nextLifetimeXp = prevInfo.lifetimeXp + gained;
+    const nextLevel = Math.max(prevInfo.level, Math.floor(nextLifetimeXp / 1000) + 1);
+    details.total_lp_earned = nextLifetimeXp;
+    details.rpg_level = nextLevel;
+    return {
+        details,
+        prevLevel: prevInfo.level,
+        nextLevel,
+        leveledUp: nextLevel > prevInfo.level,
+        nextLifetimeXp
+    };
+}
+
+/**
+ * Ensures an existing user's current L$ balance is snapshotted into total_lp_earned & rpg_level
+ * before they spend L$ (so spending L$ can never lower their RPG level).
+ */
+export async function syncBaselineXpOnProfile(supabase, userId) {
+    if (!supabase || !userId) return;
+    const { data: profile } = await supabase
+        .from('profiles')
+        .select('id, lifestyle_points, details')
+        .eq('id', userId)
+        .maybeSingle();
+    if (!profile) return;
+
+    const currentLp = Number(profile.lifestyle_points || 0);
+    const storedXp = Number(profile.details?.total_lp_earned || 0);
+    const computedLevel = Math.floor(Math.max(currentLp, storedXp, 0) / 1000) + 1;
+    const storedLevel = Number(profile.details?.rpg_level || 0);
+
+    if (currentLp > storedXp || computedLevel > storedLevel) {
+        const nextDetails = {
+            ...(profile.details || {}),
+            total_lp_earned: Math.max(currentLp, storedXp),
+            rpg_level: Math.max(computedLevel, storedLevel, 1)
+        };
+        await supabase.from('profiles').update({ details: nextDetails }).eq('id', userId);
+    }
+}
+
 export function getTodayBlackHillsKey() {
     const bh = getBlackHillsDate();
     const y = bh.getFullYear();
@@ -681,13 +748,17 @@ export async function awardLifestylePoints(supabase, userId, baseAmount, options
             details.last_daily_login_day = dailyDayKey;
         }
 
+        // Advance RPG Level XP (+1 Level per 1000 L$ earned, never decreases)
+        const xpProgress = applyXpProgressToDetails(profile, finalAward, details);
+        const updatedDetailsWithXp = xpProgress.details;
+
         const { error: updateErr } = await supabase
             .from('profiles')
             .update({
                 lifestyle_points: newLp,
                 active_multiplier: activeMult,
                 multiplier_uses_left: multUses,
-                details
+                details: updatedDetailsWithXp
             })
             .eq('id', userId);
 
@@ -701,16 +772,24 @@ export async function awardLifestylePoints(supabase, userId, baseAmount, options
 
         const displayTitle = appliedMult > 1 ? `${title} (${appliedMult}x Boost!)` : title;
 
-        // Insert a persistent notification for every L$ reward earned
+        // Insert a persistent notification for every L$ reward earned (+ Level Up if triggered)
+        const notifsToInsert = [
+            {
+                user_id: userId,
+                title: `💰 +${finalAward} L$ Earned!`,
+                content: `${displayTitle} — +${finalAward} L$ added to your balance.`
+            }
+        ];
+        if (xpProgress.leveledUp) {
+            notifsToInsert.push({
+                user_id: userId,
+                title: `⭐ Level Up! Lvl ${xpProgress.nextLevel}`,
+                content: `You reached Lvl ${xpProgress.nextLevel} (${xpProgress.nextLifetimeXp.toLocaleString()} total L$ XP)!`
+            });
+        }
         await supabase
             .from('notifications')
-            .insert([
-                {
-                    user_id: userId,
-                    title: `💰 +${finalAward} L$ Earned!`,
-                    content: `${displayTitle} — +${finalAward} L$ added to your balance.`
-                }
-            ])
+            .insert(notifsToInsert)
             .then(() => {})
             .catch(() => {});
 
@@ -727,7 +806,7 @@ export async function awardLifestylePoints(supabase, userId, baseAmount, options
             appliedMultiplier: appliedMult,
             remainingUses: multUses,
             newTotal: newLp,
-            updatedDetails: details
+            updatedDetails: updatedDetailsWithXp
         };
     } finally {
         if (lockId) {
@@ -870,10 +949,13 @@ export async function consumeInventoryAsset(supabase, userId, rawItemName) {
 
     const details = { ...(profile.details || {}) };
     const updates = {};
+    let gemXpProgress = null;
 
     if (spec.kind === 'instant_lp') {
         // Flat L$ grant — NEVER multiplied by active_multiplier
         updates.lifestyle_points = Number(profile.lifestyle_points || 0) + spec.bonusLp;
+        gemXpProgress = applyXpProgressToDetails(profile, spec.bonusLp, details);
+        updates.details = gemXpProgress.details;
     } else if (spec.kind === 'multiplier') {
         if (Number(profile.multiplier_uses_left || 0) > 0 && Number(profile.active_multiplier || 1) > 1) {
             return {
@@ -923,15 +1005,23 @@ export async function consumeInventoryAsset(supabase, userId, rawItemName) {
     let message = `${canonicalName} consumed!`;
     if (spec.kind === 'instant_lp') {
         message = `${spec.icon} ${canonicalName} consumed! +${spec.bonusLp} L$ added to your wallet.`;
+        const gemNotifs = [
+            {
+                user_id: userId,
+                title: `💎 +${spec.bonusLp} L$ Received!`,
+                content: `Consumed ${canonicalName} and received +${spec.bonusLp} L$!`
+            }
+        ];
+        if (gemXpProgress?.leveledUp) {
+            gemNotifs.push({
+                user_id: userId,
+                title: `⭐ Level Up! Lvl ${gemXpProgress.nextLevel}`,
+                content: `You reached Lvl ${gemXpProgress.nextLevel} (${gemXpProgress.nextLifetimeXp.toLocaleString()} total L$ XP)!`
+            });
+        }
         await supabase
             .from('notifications')
-            .insert([
-                {
-                    user_id: userId,
-                    title: `💎 +${spec.bonusLp} L$ Received!`,
-                    content: `Consumed ${canonicalName} and received +${spec.bonusLp} L$!`
-                }
-            ])
+            .insert(gemNotifs)
             .then(() => {})
             .catch(() => {});
 

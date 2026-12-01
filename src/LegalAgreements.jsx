@@ -255,7 +255,7 @@ export function LegalDocumentsViewer({ initialDocId = 'tos', onClose = null, emb
                         <h5 className="text-xs font-bold text-blue-300 uppercase tracking-wider mb-1.5">
                             {sec.heading}
                         </h5>
-                        <p className="text-xs text-gray-300 leading-relaxed">{sec.body}</p>
+                        <p className="text-xs text-gray-300 leading-relaxed no-text-outline">{sec.body}</p>
                     </div>
                 ))}
             </div>

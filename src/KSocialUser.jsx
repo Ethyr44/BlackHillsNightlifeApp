@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from './supabaseClient'
 import { toast } from './GlobalToast'
+import SongMenuModal, { SongKebabButton } from './SongMenuModal'
 import {
     CONSUMABLE_CATALOG,
     consumeInventoryAsset,
@@ -45,6 +46,7 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
     const [sideASongs, setSideASongs] = useState([])
     const [sideBSongs, setSideBSongs] = useState([])
     const [activeSide, setActiveSide] = useState('A')
+    const [ksocialSongMenu, setKsocialSongMenu] = useState(null) // { song, setlistContext }
     const setlistTouchRef = useRef(null)
 
     const userSetlist = activeSide === 'B' ? sideBSongs : sideASongs
@@ -337,7 +339,10 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
 
     const addToSetlist = async (song) => {
         if (userSetlist.length >= 7) return toast.error(`Side ${activeSide} max is 7 songs.`)
-        if (userSetlist.find(s => s.id === song.id)) return toast.error(`Song already in Side ${activeSide}.`)
+        if (userSetlist.find(s => s.id === song.id)) {
+            const proceed = window.confirm('Song already in Songlist, Add anyway?')
+            if (!proceed) return
+        }
         const newList = [...userSetlist, song]
         const nextA = activeSide === 'A' ? newList : sideASongs
         const nextB = activeSide === 'B' ? newList : sideBSongs
@@ -728,21 +733,32 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
                     ) : (
                         userSetlist.map((song, i) => (
                             <div
-                                key={i}
-                                className="flex justify-between items-center bg-black p-3 rounded-xl border border-gray-800"
+                                key={`${song.id}-${i}`}
+                                className="flex justify-between items-center bg-black p-3 rounded-xl border border-gray-800 gap-2"
                             >
-                                <div className="truncate pr-2">
+                                <div className="truncate pr-2 min-w-0">
                                     <h4 className="text-white font-bold text-sm truncate">
                                         {i + 1}. {song.title}
                                     </h4>
                                     <p className="text-[9px] text-gray-500 uppercase font-bold truncate">{song.artist}</p>
                                 </div>
-                                <button
-                                    onClick={() => removeFromSetlist(i)}
-                                    className="w-8 h-8 rounded bg-red-900/20 text-red-500 flex items-center justify-center flex-shrink-0"
-                                >
-                                    ✕
-                                </button>
+                                {!isGuest && currentUser?.id ? (
+                                    <SongKebabButton
+                                        onClick={() =>
+                                            setKsocialSongMenu({
+                                                song,
+                                                setlistContext: { side: activeSide, index: i }
+                                            })
+                                        }
+                                    />
+                                ) : (
+                                    <button
+                                        onClick={() => removeFromSetlist(i)}
+                                        className="w-8 h-8 rounded bg-red-900/20 text-red-500 flex items-center justify-center flex-shrink-0"
+                                    >
+                                        ✕
+                                    </button>
+                                )}
                             </div>
                         ))
                     )}
@@ -758,9 +774,9 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
 
                 <div className="border-t border-gray-800 pt-6">
                     <h4 className="text-[10px] text-gray-500 font-bold uppercase tracking-widest mb-3">
-                        Search Songbook (Add to Side {activeSide})
+                        Search Songbook · Tap ⋮ for Song Options
                     </h4>
-                    <form onSubmit={handleSearchSong} className="flex gap-2 mb-4">
+                    <form onSubmit={handleSearchSong} className="flex gap-2 mb-4 no-text-outline">
                         <input
                             type="text"
                             value={searchQuery}
@@ -780,22 +796,40 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
                         {songResults.map(song => (
                             <div
                                 key={song.id}
-                                className="flex justify-between items-center bg-[#090812] border border-gray-800 p-3 rounded-xl"
+                                className="flex justify-between items-center bg-[#090812] border border-gray-800 p-3 rounded-xl gap-2"
                             >
-                                <div className="truncate pr-2">
+                                <div className="truncate pr-2 min-w-0">
                                     <h4 className="text-white font-bold text-sm truncate">{song.title}</h4>
                                     <p className="text-[9px] text-gray-500 uppercase font-bold truncate">{song.artist}</p>
                                 </div>
-                                <button
-                                    onClick={() => addToSetlist(song)}
-                                    className="bg-gray-800 text-blue-400 hover:bg-blue-600 hover:text-white px-3 py-1.5 rounded text-[10px] font-bold uppercase tracking-widest transition-colors flex-shrink-0"
-                                >
-                                    + Side {activeSide}
-                                </button>
+                                {!isGuest && currentUser?.id ? (
+                                    <SongKebabButton
+                                        onClick={() =>
+                                            setKsocialSongMenu({ song, setlistContext: null })
+                                        }
+                                    />
+                                ) : (
+                                    <button
+                                        onClick={() => addToSetlist(song)}
+                                        className="bg-gray-800 text-blue-400 hover:bg-blue-600 hover:text-white px-3 py-1.5 rounded text-[10px] font-bold uppercase tracking-widest transition-colors flex-shrink-0"
+                                    >
+                                        + Side {activeSide}
+                                    </button>
+                                )}
                             </div>
                         ))}
                     </div>
                 </div>
+
+                {ksocialSongMenu && (
+                    <SongMenuModal
+                        song={ksocialSongMenu.song}
+                        userId={currentUser?.id}
+                        setlistContext={ksocialSongMenu.setlistContext}
+                        onClose={() => setKsocialSongMenu(null)}
+                        onChanged={fetchAll}
+                    />
+                )}
             </div>
         )
     }

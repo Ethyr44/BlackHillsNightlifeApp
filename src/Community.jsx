@@ -402,7 +402,7 @@ export default function Community({ currentUser }) {
                                     {post.title}
                                 </h3>
 
-                                <p className="text-sm text-gray-300 whitespace-pre-line line-clamp-4 leading-relaxed">
+                                <p className="text-sm text-gray-300 whitespace-pre-line line-clamp-4 leading-relaxed no-text-outline">
                                     {post.content}
                                 </p>
 
@@ -482,7 +482,7 @@ export default function Community({ currentUser }) {
                             </button>
                         </div>
 
-                        <div className="p-6 overflow-y-auto flex-1 text-sm text-gray-200 whitespace-pre-line leading-relaxed">
+                        <div className="p-6 overflow-y-auto flex-1 text-sm text-gray-200 whitespace-pre-line leading-relaxed no-text-outline">
                             {activePost.content}
                         </div>
 

@@ -686,8 +686,8 @@ function MainApp() {
               {activeTab === 'Search' && searchResults && (
                 <div className="p-4 animate-fade-in">
                   <h2 className="text-3xl font-['Bebas_Neue'] text-blue-400 mb-6">Search Results</h2>
-                  {searchResults.pages.length === 0 && searchResults.profiles.length === 0 && <p className="text-gray-500 italic">No matches found.</p>}
-                  <div className="space-y-4">
+                  {searchResults.pages.length === 0 && searchResults.profiles.length === 0 && <p className="text-gray-500 italic no-text-outline">No matches found.</p>}
+                  <div className="space-y-4 no-text-outline">
                     {searchResults.pages.map(page => (
                       <div key={`page-${page.id}`} onClick={() => onViewEntity(page.name)} className="bg-gray-900 p-4 rounded-xl border border-gray-800 cursor-pointer hover:border-blue-500 transition-colors flex items-center justify-between gap-4">
                         <div className="flex items-center gap-4 min-w-0">

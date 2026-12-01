@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { getUserLevelInfo } from './utils'
 
 const Linkify = ({ text }) => {
   if (!text) return null
@@ -49,6 +50,7 @@ export default function ProfileHeader({ profile, friendsCount, latestPost, onEdi
   }, [profile?.slideshow_urls])
 
   const typeStyle = ACCOUNT_TYPE_STYLES[profile.account_type] || ACCOUNT_TYPE_STYLES.Regular
+  const { level: userLevel, lifetimeXp, nextLevelXp } = getUserLevelInfo(profile)
 
   // Use profile custom colors as subtle accents, falling back to design tokens
   const accentColor  = profile.primary_color   || '#4f8cff'
@@ -127,6 +129,14 @@ export default function ProfileHeader({ profile, friendsCount, latestPost, onEdi
             />
             {/* Online indicator */}
             <div className="absolute bottom-1 right-1 w-4 h-4 bg-emerald-400 rounded-full border-2 border-[#070d1a] shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
+            {/* RPG Level Tag next to Profile Picture */}
+            <span
+              title={`${lifetimeXp.toLocaleString()} / ${nextLevelXp.toLocaleString()} L$ XP`}
+              className="absolute -top-1 -right-8 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold tracking-wide text-amber-200 border border-amber-400/60 shadow-[0_2px_12px_rgba(245,197,66,0.45)] z-20 whitespace-nowrap"
+              style={{ background: 'linear-gradient(135deg, #1b2238, #0c1224)' }}
+            >
+              Lvl {userLevel}
+            </span>
           </div>
 
           {/* Username */}
@@ -150,7 +160,7 @@ export default function ProfileHeader({ profile, friendsCount, latestPost, onEdi
           </span>
 
           {/* Latest post / status quote */}
-          <div className="bg-white/[0.04] border border-white/[0.07] rounded-2xl px-4 py-3 w-full max-w-sm mb-6">
+          <div className="bg-white/[0.04] border border-white/[0.07] rounded-2xl px-4 py-3 w-full max-w-sm mb-6 no-text-outline">
             {latestPost ? (
               <div className="space-y-2">
                 {latestPost.content && (

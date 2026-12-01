@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
 import { toast } from './GlobalToast'
+import { syncBaselineXpOnProfile } from './utils'
 
 const THEME_CONFIG = {
   pink:   { glow: 'rgba(245,85,122,0.25)',  accent: '#f5557a', border: 'rgba(245,85,122,0.35)',  label: 'text-[#f5557a]' },
@@ -76,6 +77,8 @@ export default function Shop({ currentUser }) {
 
   const handlePurchase = async (item) => {
     setPurchasingId(item.id)
+    // Snapshot lifetime L$ XP before spending so RPG level can never decrease
+    await syncBaselineXpOnProfile(supabase, currentUser.id)
     const { error } = await supabase.rpc('purchase_shop_item', {
       p_user_id: currentUser.id,
       p_item_id: item.id,

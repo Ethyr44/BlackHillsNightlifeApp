@@ -151,15 +151,28 @@ export default function ProfileHeader({ profile, friendsCount, latestPost, onEdi
 
           {/* Latest post / status quote */}
           <div className="bg-white/[0.04] border border-white/[0.07] rounded-2xl px-4 py-3 w-full max-w-sm mb-6">
-            <p className="text-white/60 text-xs italic leading-relaxed">
-              {latestPost ? (
-                <>
-                  "<Linkify text={latestPost.content} />"
-                </>
-              ) : (
-                'No status set. Broadcast a vibe below!'
-              )}
-            </p>
+            {latestPost ? (
+              <div className="space-y-2">
+                {latestPost.content && (
+                  <p className="text-white/60 text-xs italic leading-relaxed">
+                    &ldquo;<Linkify text={latestPost.content} />&rdquo;
+                  </p>
+                )}
+                {latestPost.image_url && (
+                  <img
+                    src={latestPost.image_url}
+                    alt="Latest Status Media"
+                    loading="lazy"
+                    decoding="async"
+                    className="max-h-36 mx-auto rounded-xl object-contain border border-white/10"
+                  />
+                )}
+              </div>
+            ) : (
+              <p className="text-white/60 text-xs italic leading-relaxed">
+                No status set. Broadcast a vibe below!
+              </p>
+            )}
           </div>
 
           {/* Stats row */}

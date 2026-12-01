@@ -3,7 +3,12 @@ import { supabase } from './supabaseClient'
 import FeedPost from './FeedPost'
 import { EVENT_EMOJIS } from './VenueCard'
 import { toast } from './GlobalToast'
-import { compressImageToWebP } from './utils'
+import {
+  uploadMediaToBucket,
+  extractMediaFromClipboardEvent,
+  isReactionRecord,
+  parseReactionRecord
+} from './utils'
 
 export default function MainFeed({ currentUser, onViewEntity }) {
   const [feed, setFeed] = useState([])
@@ -120,7 +125,7 @@ export default function MainFeed({ currentUser, onViewEntity }) {
         ? supabase.from('post_likes').select('post_id, user_id').in('post_id', postIds)
         : Promise.resolve({ data: [] }),
       postIds.length > 0
-        ? supabase.from('comments').select('post_id').in('post_id', postIds)
+        ? supabase.from('comments').select('id, post_id, user_id, reply_to_id, content').in('post_id', postIds)
         : Promise.resolve({ data: [] }),
     ])
 
@@ -133,8 +138,16 @@ export default function MainFeed({ currentUser, onViewEntity }) {
     })
 
     const commentCounts = {}
+    const postReactionRowsMap = {}
     ;(commentsData || []).forEach(c => {
-      commentCounts[c.post_id] = (commentCounts[c.post_id] || 0) + 1
+      if (isReactionRecord(c.content)) {
+        if (!c.reply_to_id && parseReactionRecord(c.content)?.scope === 'post') {
+          if (!postReactionRowsMap[c.post_id]) postReactionRowsMap[c.post_id] = []
+          postReactionRowsMap[c.post_id].push(c)
+        }
+      } else {
+        commentCounts[c.post_id] = (commentCounts[c.post_id] || 0) + 1
+      }
     })
 
     const formattedPosts = (rawPosts || []).map(post => {
@@ -148,6 +161,7 @@ export default function MainFeed({ currentUser, onViewEntity }) {
           initialLiked: userLikedSet.has(post.id),
           initialLikeCount: likeCounts[post.id] || 0,
           initialCommentCount: commentCounts[post.id] || 0,
+          initialPostReactionRows: postReactionRowsMap[post.id] || [],
         },
       }
     })
@@ -169,25 +183,39 @@ export default function MainFeed({ currentUser, onViewEntity }) {
 
   const handleImageSelect = e => {
     const file = e.target.files[0]
-    if (file) { setSelectedImage(file); setImagePreview(URL.createObjectURL(file)) }
+    if (file) {
+      if (imagePreview && imagePreview.startsWith('blob:')) URL.revokeObjectURL(imagePreview)
+      setSelectedImage(file)
+      setImagePreview(URL.createObjectURL(file))
+    }
+  }
+
+  const handleComposerPaste = e => {
+    const { file, gifUrl } = extractMediaFromClipboardEvent(e)
+    if (file) {
+      e.preventDefault()
+      if (imagePreview && imagePreview.startsWith('blob:')) URL.revokeObjectURL(imagePreview)
+      setSelectedImage(file)
+      setImagePreview(URL.createObjectURL(file))
+      toast.success('GIF / Photo attached from clipboard!')
+    } else if (gifUrl && !selectedImage) {
+      e.preventDefault()
+      setImagePreview(gifUrl)
+      toast.success('GIF link attached!')
+    }
   }
 
   const handleCreatePost = async e => {
     e.preventDefault()
-    if (!newPostContent.trim() && !selectedImage) return
+    if (!newPostContent.trim() && !selectedImage && !imagePreview) return
     setIsPosting(true)
-    let imageUrl = null
+    let imageUrl = (!selectedImage && imagePreview && imagePreview.startsWith('http')) ? imagePreview : null
     if (selectedImage) {
       try {
-        const compressedFile = await compressImageToWebP(selectedImage)
-        const fileExt = compressedFile.name.split('.').pop()
-        const fileName = `${currentUser.id}_${Date.now()}.${fileExt}`
-        const { error } = await supabase.storage.from('post_images').upload(fileName, compressedFile)
-        if (error) throw error
-        const { data: { publicUrl } } = supabase.storage.from('post_images').getPublicUrl(fileName)
-        imageUrl = publicUrl
+        const res = await uploadMediaToBucket(supabase, 'post_images', selectedImage, currentUser.id)
+        imageUrl = res.publicUrl
       } catch (err) {
-        toast.error('Image upload failed: ' + err.message)
+        toast.error('Image / GIF upload failed: ' + err.message)
         setIsPosting(false)
         return
       }
@@ -236,9 +264,10 @@ export default function MainFeed({ currentUser, onViewEntity }) {
             <textarea
               value={newPostContent}
               onChange={e => setNewPostContent(e.target.value)}
+              onPaste={handleComposerPaste}
               onFocus={() => setComposerFocused(true)}
               onBlur={() => setComposerFocused(false)}
-              placeholder="What's the vibe tonight?"
+              placeholder="What's the vibe tonight? (Paste or upload photos & GIFs)"
               rows={composerFocused ? 3 : 2}
               className="flex-1 bg-transparent text-sm text-white/80 placeholder-white/25 resize-none outline-none transition-all duration-200"
               style={{ fontFamily: 'Inter, sans-serif' }}
@@ -247,7 +276,7 @@ export default function MainFeed({ currentUser, onViewEntity }) {
 
           {imagePreview && (
             <div className="px-4 pb-3 relative inline-block ml-4">
-              <img src={imagePreview} className="h-32 rounded-xl border border-white/10 object-cover" alt="Preview" />
+              <img src={imagePreview} className="h-32 rounded-xl border border-white/10 object-contain bg-black/30" alt="Preview" />
               <button
                 type="button"
                 onClick={() => { setSelectedImage(null); setImagePreview(null) }}
@@ -268,8 +297,8 @@ export default function MainFeed({ currentUser, onViewEntity }) {
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                 </svg>
-                <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ fontFamily: 'Inter, sans-serif' }}>Photo</span>
-                <input type="file" accept="image/*" onChange={handleImageSelect} className="hidden" />
+                <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ fontFamily: 'Inter, sans-serif' }}>Photo / GIF</span>
+                <input type="file" accept="image/*,image/gif,.gif" onChange={handleImageSelect} className="hidden" />
               </label>
 
               <button
@@ -287,7 +316,7 @@ export default function MainFeed({ currentUser, onViewEntity }) {
 
             <button
               type="submit"
-              disabled={isPosting || (!newPostContent.trim() && !selectedImage)}
+              disabled={isPosting || (!newPostContent.trim() && !selectedImage && !imagePreview)}
               className="px-5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-150 disabled:opacity-30"
               style={{
                 fontFamily: 'Inter, sans-serif',

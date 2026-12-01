@@ -1,5 +1,11 @@
 import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
+import {
+  CURRENT_LEGAL_VERSION,
+  LEGAL_DOCUMENTS,
+  LegalDocumentsViewer,
+  hasUserAcceptedCurrentLegal
+} from './LegalAgreements'
 
 // Function helper to convert base64 VAPID key
 function urlBase64ToUint8Array(base64String) {
@@ -70,6 +76,7 @@ function Section({ title, accent, children }) {
 export default function Settings({ currentUser, setCurrentUser }) {
   const [editName, setEditName] = useState(currentUser?.username || '')
   const [saveStatus, setSaveStatus] = useState(null) // null | 'saving' | 'success' | 'error'
+  const [viewingLegalDocId, setViewingLegalDocId] = useState(null)
   const [locationEnabled, setLocationEnabled] = useState(() => localStorage.getItem('bhnl_location_enabled') === 'true')
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => localStorage.getItem('bhnl_notifications_enabled') === 'true')
   const [emailNotificationsEnabled, setEmailNotificationsEnabled] = useState(() => {
@@ -412,6 +419,56 @@ export default function Settings({ currentUser, setCurrentUser }) {
         />
       </Section>
 
+      {/* Legal, Privacy & User Agreements */}
+      <Section title="Legal, Privacy & User Agreements" accent="#60a5fa">
+        <div
+          className="p-3.5 rounded-xl flex items-center justify-between gap-3"
+          style={{ background: 'rgba(52,211,153,0.07)', border: '1px solid rgba(52,211,153,0.22)' }}
+        >
+          <div>
+            <p className="text-xs font-bold text-emerald-300" style={{ fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+              {hasUserAcceptedCurrentLegal(currentUser)
+                ? `✓ All User Agreements Accepted (v${CURRENT_LEGAL_VERSION})`
+                : '⚠️ Agreement Pending'}
+            </p>
+            <p className="text-[10px] text-white/45 mt-0.5" style={{ fontFamily: 'Inter, sans-serif' }}>
+              {currentUser?.details?.legal_acceptance?.accepted_at
+                ? `Signed on ${new Date(currentUser.details.legal_acceptance.accepted_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
+                : 'Terms of Service, Privacy Policy, Community Rules, Safety Waiver & Virtual Currency Terms'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setViewingLegalDocId('tos')}
+            className="px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600 hover:text-white transition-all flex-shrink-0"
+          >
+            View All
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+          {LEGAL_DOCUMENTS.map(doc => (
+            <button
+              key={doc.id}
+              type="button"
+              onClick={() => setViewingLegalDocId(doc.id)}
+              className="p-3 rounded-xl text-left transition-all flex items-center justify-between gap-2 hover:bg-white/[0.07]"
+              style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)' }}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="text-base">{doc.icon}</span>
+                <span className="text-xs font-semibold text-white/80 truncate" style={{ fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+                  {doc.shortTitle}
+                </span>
+              </div>
+              <span className="text-[10px] text-blue-400 font-bold uppercase tracking-wider flex-shrink-0">
+                Read →
+              </span>
+            </button>
+          ))}
+        </div>
+      </Section>
+
       {/* Account */}
       <Section title="Account" accent="#f5c542">
         <div className="px-1 py-0.5">
@@ -455,6 +512,13 @@ export default function Settings({ currentUser, setCurrentUser }) {
           Permanently Delete Account
         </button>
       </Section>
+
+      {viewingLegalDocId && (
+        <LegalDocumentsViewer
+          initialDocId={viewingLegalDocId}
+          onClose={() => setViewingLegalDocId(null)}
+        />
+      )}
     </div>
   )
 }

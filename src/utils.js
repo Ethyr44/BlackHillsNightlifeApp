@@ -136,14 +136,128 @@ export function buildVenueRecurringSchedule(venue, eventsData = [], baseDate = g
     return schedule;
 }
 
-// Client-side image validator and WebP resizer/compressor for fast mobile uploads
-export async function compressImageToWebP(file, maxDimension = 1200, quality = 0.82) {
-    if (!file || !file.type.startsWith('image/')) {
-        throw new Error('Please select a valid image file.');
+// ============================================================================
+// UNIVERSAL IMAGE & ANIMATED GIF UPLOAD / REACTION HELPERS
+// ============================================================================
+
+const EXT_TO_MIME = {
+    gif: 'image/gif',
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+    svg: 'image/svg+xml',
+    avif: 'image/avif',
+    bmp: 'image/bmp',
+    heic: 'image/heic',
+    heif: 'image/heif'
+};
+
+const MIME_TO_EXT = {
+    'image/gif': 'gif',
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/webp': 'webp',
+    'image/svg+xml': 'svg',
+    'image/avif': 'avif',
+    'image/bmp': 'bmp',
+    'image/heic': 'heic',
+    'image/heif': 'heif'
+};
+
+/**
+ * Detects true image MIME type, extension, and animation flag by inspecting magic bytes
+ * first, then falling back to MIME type and filename extension.
+ * Handles mobile browsers (Android/iOS) that sometimes provide empty MIME types for GIFs.
+ */
+export async function detectImageMetadata(file) {
+    if (!file) return null;
+
+    const rawName = typeof file.name === 'string' ? file.name : '';
+    const nameMatch = rawName.toLowerCase().match(/\.([a-z0-9]+)$/);
+    const extFromName = nameMatch ? nameMatch[1] : '';
+    const rawType = (file.type || '').toLowerCase().trim();
+
+    // 1. Inspect magic bytes when possible (bulletproof against empty/wrong mobile MIME types)
+    try {
+        if (typeof file.slice === 'function') {
+            const headerSlice = file.slice(0, 64);
+            const buf = await headerSlice.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+
+            // GIF87a / GIF89a: 47 49 46 38 ("GIF8")
+            if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+                return { mime: 'image/gif', ext: 'gif', isAnimated: true };
+            }
+            // PNG: 89 50 4E 47
+            if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) {
+                return { mime: 'image/png', ext: 'png', isAnimated: false };
+            }
+            // JPEG: FF D8 FF
+            if (bytes.length >= 3 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
+                return { mime: 'image/jpeg', ext: 'jpg', isAnimated: false };
+            }
+            // WEBP: RIFF....WEBP (check for "ANIM" chunk for animated WebP)
+            if (
+                bytes.length >= 12 &&
+                bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+                bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+            ) {
+                let isAnimWebp = false;
+                for (let i = 12; i <= bytes.length - 4; i++) {
+                    if (bytes[i] === 0x41 && bytes[i + 1] === 0x4E && bytes[i + 2] === 0x49 && bytes[i + 3] === 0x4D) {
+                        isAnimWebp = true;
+                        break;
+                    }
+                }
+                return { mime: 'image/webp', ext: 'webp', isAnimated: isAnimWebp };
+            }
+        }
+    } catch {
+        // Ignore ArrayBuffer read errors and fall back to MIME / extension
     }
-    // Skip compression for animated GIFs or SVGs, or tiny files (< 120KB)
-    if (file.type === 'image/gif' || file.type === 'image/svg+xml' || file.size < 120 * 1024) {
-        return file;
+
+    // 2. Fallback to file.type
+    if (rawType.startsWith('image/')) {
+        const ext = MIME_TO_EXT[rawType] || extFromName || 'png';
+        return {
+            mime: rawType === 'image/jpg' ? 'image/jpeg' : rawType,
+            ext,
+            isAnimated: rawType === 'image/gif'
+        };
+    }
+
+    // 3. Fallback to file extension (common when Android Downloads / mobile keyboards omit MIME type)
+    if (extFromName && EXT_TO_MIME[extFromName]) {
+        const mime = EXT_TO_MIME[extFromName];
+        return {
+            mime,
+            ext: extFromName === 'jpeg' ? 'jpg' : extFromName,
+            isAnimated: mime === 'image/gif'
+        };
+    }
+
+    return null;
+}
+
+// Client-side image validator and WebP resizer/compressor for fast mobile uploads
+// Preserves animated GIFs, animated WebPs, and SVGs without flattening frames.
+export async function compressImageToWebP(file, maxDimension = 1200, quality = 0.82) {
+    const meta = await detectImageMetadata(file);
+    if (!meta) {
+        throw new Error('Please select a valid image or GIF file.');
+    }
+
+    const baseName = (file.name || `upload_${Date.now()}`).replace(/\.[^/.]+$/, '') || `upload_${Date.now()}`;
+
+    // Never compress animated GIFs, animated WebPs, SVGs, or tiny files (< 120KB)
+    if (meta.isAnimated || meta.mime === 'image/gif' || meta.mime === 'image/svg+xml' || file.size < 120 * 1024) {
+        const safeName = `${baseName}.${meta.ext}`;
+        if (file.type === meta.mime && file.name === safeName) {
+            return file;
+        }
+        return new File([file], safeName, { type: meta.mime });
     }
 
     return new Promise((resolve) => {
@@ -168,13 +282,14 @@ export async function compressImageToWebP(file, maxDimension = 1200, quality = 0
             canvas.width = width;
             canvas.height = height;
             const ctx = canvas.getContext('2d');
-            if (!ctx) return resolve(file);
+            if (!ctx) return resolve(new File([file], `${baseName}.${meta.ext}`, { type: meta.mime }));
 
             ctx.drawImage(img, 0, 0, width, height);
             canvas.toBlob(
                 (blob) => {
-                    if (!blob || blob.size >= file.size) return resolve(file);
-                    const baseName = file.name.replace(/\.[^/.]+$/, '');
+                    if (!blob || blob.size >= file.size) {
+                        return resolve(new File([file], `${baseName}.${meta.ext}`, { type: meta.mime }));
+                    }
                     resolve(new File([blob], `${baseName}.webp`, { type: 'image/webp' }));
                 },
                 'image/webp',
@@ -184,11 +299,152 @@ export async function compressImageToWebP(file, maxDimension = 1200, quality = 0
 
         img.onerror = () => {
             URL.revokeObjectURL(objectUrl);
-            resolve(file);
+            resolve(new File([file], `${baseName}.${meta.ext}`, { type: meta.mime }));
         };
 
         img.src = objectUrl;
     });
+}
+
+/**
+ * Safely uploads any photo or animated GIF to Supabase Storage with explicit contentType,
+ * preserving GIF animation and automatically falling back across buckets if one restricts GIFs.
+ */
+export async function uploadMediaToBucket(supabase, bucketName, rawFile, prefix = 'media', maxDimension = 1200) {
+    const processedFile = await compressImageToWebP(rawFile, maxDimension, 0.82);
+    const meta = await detectImageMetadata(processedFile);
+    const ext = meta?.ext || 'gif';
+    const contentType = meta?.mime || processedFile.type || 'image/gif';
+
+    const cleanPrefix = String(prefix || 'media').replace(/[^a-zA-Z0-9/_-]/g, '');
+    const uniqueSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const filePath = cleanPrefix.includes('/')
+        ? `${cleanPrefix}_${uniqueSuffix}`
+        : `${cleanPrefix}_${uniqueSuffix}`;
+
+    const uploadOptions = { contentType, cacheControl: '3600', upsert: false };
+
+    let activeBucket = bucketName;
+    let { error } = await supabase.storage.from(activeBucket).upload(filePath, processedFile, uploadOptions);
+
+    if (error) {
+        // Fallback to alternate public bucket if the primary bucket has a MIME/policy restriction
+        const fallbackBucket = bucketName === 'post_images' ? 'avatars' : 'post_images';
+        const retry = await supabase.storage.from(fallbackBucket).upload(filePath, processedFile, uploadOptions);
+        if (!retry.error) {
+            activeBucket = fallbackBucket;
+            error = null;
+        } else {
+            throw error;
+        }
+    }
+
+    const { data } = supabase.storage.from(activeBucket).getPublicUrl(filePath);
+    return {
+        publicUrl: data.publicUrl,
+        contentType,
+        isGif: contentType === 'image/gif'
+    };
+}
+
+/**
+ * Extracts pasted/keyboard-inserted GIFs or images from an onPaste event (mobile Gboard,
+ * Samsung Keyboard, iOS Safari copy/paste, or Desktop Ctrl+V).
+ */
+export function extractMediaFromClipboardEvent(e) {
+    const dt = e?.clipboardData;
+    if (!dt) return { file: null, gifUrl: null };
+
+    // 1. Check clipboardData.files
+    if (dt.files && dt.files.length > 0) {
+        for (let i = 0; i < dt.files.length; i++) {
+            const f = dt.files[i];
+            if (f && (f.type?.startsWith('image/') || /\.(gif|png|jpe?g|webp|avif)$/i.test(f.name || ''))) {
+                return { file: f, gifUrl: null };
+            }
+        }
+    }
+
+    // 2. Check clipboardData.items
+    if (dt.items && dt.items.length > 0) {
+        for (let i = 0; i < dt.items.length; i++) {
+            const item = dt.items[i];
+            if (item.kind === 'file' && (item.type?.startsWith('image/') || item.type === '')) {
+                const blob = item.getAsFile();
+                if (blob) {
+                    const ext = item.type === 'image/gif' ? 'gif' : item.type === 'image/webp' ? 'webp' : 'png';
+                    const namedFile = blob.name ? blob : new File([blob], `pasted_${Date.now()}.${ext}`, { type: item.type || 'image/gif' });
+                    return { file: namedFile, gifUrl: null };
+                }
+            }
+        }
+    }
+
+    // 3. Check if pasted text is a direct GIF / image URL
+    const text = dt.getData?.('text/plain')?.trim();
+    if (text && isDirectImageOrGifUrl(text)) {
+        return { file: null, gifUrl: text };
+    }
+
+    return { file: null, gifUrl: null };
+}
+
+export function isDirectImageOrGifUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    const trimmed = url.trim();
+    if (!/^https?:\/\/\S+$/i.test(trimmed)) return false;
+    return (
+        /\.(gif|webp|png|jpe?g|avif)(\?.*)?$/i.test(trimmed) ||
+        /^https?:\/\/(media[0-9]*\.giphy\.com|i\.giphy\.com|media\.tenor\.com|c\.tenor\.com|i\.imgur\.com)\//i.test(trimmed)
+    );
+}
+
+export const SOCIAL_REACTIONS = ['❤️', '🔥', '😂', '🍻', '🙌', '😮'];
+
+export function isReactionRecord(content) {
+    if (typeof content !== 'string') return false;
+    return content.startsWith('__REACTION__:') || content.startsWith('__POST_REACTION__:');
+}
+
+export function parseReactionRecord(content) {
+    if (typeof content !== 'string') return null;
+    if (content.startsWith('__REACTION__:')) {
+        const emoji = content.slice('__REACTION__:'.length).trim();
+        return emoji && emoji !== 'REMOVED' ? { scope: 'comment', emoji } : null;
+    }
+    if (content.startsWith('__POST_REACTION__:')) {
+        const emoji = content.slice('__POST_REACTION__:'.length).trim();
+        return emoji && emoji !== 'REMOVED' ? { scope: 'post', emoji } : null;
+    }
+    return null;
+}
+
+/**
+ * Extracts clean text and attached media/GIF URL from a comment row.
+ * Supports dedicated `image_url`, inline `[media:<url>]` markers, or standalone GIF URLs.
+ */
+export function parseCommentMediaAndText(comment) {
+    let rawContent = typeof comment?.content === 'string' ? comment.content : '';
+    let mediaUrl = comment?.image_url || null;
+
+    const mediaTagRegex = /\[media:(https?:\/\/[^\]]+)\]/i;
+    const tagMatch = rawContent.match(mediaTagRegex);
+    if (tagMatch) {
+        if (!mediaUrl) mediaUrl = tagMatch[1];
+        rawContent = rawContent.replace(mediaTagRegex, '').trim();
+    }
+
+    // If the user pasted a direct GIF URL inside the text, render it cleanly as media
+    if (!mediaUrl && rawContent) {
+        const urlMatch = rawContent.match(/(https?:\/\/[^\s]+)/i);
+        if (urlMatch && isDirectImageOrGifUrl(urlMatch[1])) {
+            mediaUrl = urlMatch[1];
+            const stripped = rawContent.replace(urlMatch[1], '').trim();
+            rawContent = stripped;
+        }
+    }
+
+    return { cleanText: rawContent, mediaUrl };
 }
 
 // ============================================================================

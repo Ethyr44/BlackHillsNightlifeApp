@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
-import { compressImageToWebP } from './utils'
+import { uploadMediaToBucket } from './utils'
 
 const DAYS_OF_WEEK = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
@@ -61,23 +61,11 @@ export default function AdminPages() {
     setUploading(true)
 
     try {
-      const file = await compressImageToWebP(rawFile, 1200, 0.82)
-      const fileExt = file.name.split('.').pop()
-      const fileName = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${fileExt}`
-      const filePath = `pages/${fileName}`
-
-      const { error: uploadError } = await supabase.storage.from('avatars').upload(filePath, file)
-      if (uploadError) {
-          alert('Error uploading image!')
-          setUploading(false)
-          return
-      }
-
-      const { data } = supabase.storage.from('avatars').getPublicUrl(filePath)
+      const res = await uploadMediaToBucket(supabase, 'avatars', rawFile, 'pages/page')
       if (isSlideshow) {
-          setSlideshowUrls(prev => [...prev, data.publicUrl])
+          setSlideshowUrls(prev => [...prev, res.publicUrl])
       } else {
-          setProfilePic(data.publicUrl)
+          setProfilePic(res.publicUrl)
       }
     } catch (err) {
       alert(err.message || 'Error processing image!')
@@ -244,7 +232,7 @@ export default function AdminPages() {
               <label className="text-[10px] font-bold uppercase tracking-widest text-gray-500 mb-2 block">Primary Logo/Avatar</label>
               <div className="flex gap-4 items-center">
                   {profilePic && <img src={profilePic} className="w-16 h-16 rounded-lg object-cover border border-gray-700" alt="Preview" />}
-                  <input type="file" accept="image/*" onChange={(e) => handleFileUpload(e, false)} disabled={uploading} className="text-xs text-gray-400 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold file:bg-gray-800 file:text-white hover:file:bg-gray-700" />
+                  <input type="file" accept="image/*,image/gif,.gif" onChange={(e) => handleFileUpload(e, false)} disabled={uploading} className="text-xs text-gray-400 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold file:bg-gray-800 file:text-white hover:file:bg-gray-700" />
               </div>
           </div>
 

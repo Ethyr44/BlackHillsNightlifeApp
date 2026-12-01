@@ -1,6 +1,14 @@
 import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
 import { awardLifestylePoints } from './utils'
+import {
+    CURRENT_LEGAL_VERSION,
+    LEGAL_DOCUMENTS,
+    REQUIRED_CONSENT_ITEMS,
+    LegalConsentChecklist,
+    LegalDocumentsViewer,
+    buildLegalAcceptancePayload
+} from './LegalAgreements'
 
 const accountTypes = [
   { id: 'Regular', icon: '👤', title: 'Regular', desc: 'Just here to vibe, vote, and explore.' },
@@ -18,9 +26,16 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
   const [saving, setSaving] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
 
-  // Form State (Preserved)
-  const [agreeTerms, setAgreeTerms] = useState(false)
-  const [agreeAge, setAgreeAge] = useState(false)
+  // Legal Consent Form State (5 mandatory checkboxes)
+  const [checkedLegalMap, setCheckedLegalMap] = useState({
+      age_verified: false,
+      terms_and_community: false,
+      privacy_policy: false,
+      location_and_safety_waiver: false,
+      virtual_currency_disclaimer: false
+  })
+  const [viewingLegalDocId, setViewingLegalDocId] = useState(null)
+  const allLegalChecked = REQUIRED_CONSENT_ITEMS.every(i => Boolean(checkedLegalMap[i.key]))
   const [accountType, setAccountType] = useState(forcedType || 'Regular')
   const [fullName, setFullName] = useState('')
   const [username, setUsername] = useState('')
@@ -287,11 +302,12 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
       const requiresApproval = ['Venue', 'Performer', 'Host'].includes(accountType)
       const finalStatus = (requiresApproval && !forcedType) ? 'pending' : 'approved'
 
-      // Package JSON Details
+      // Package JSON Details + Legal Acceptance Record
       let detailsPayload = {}
-      if (accountType === 'Venue') detailsPayload = venueData
-      if (accountType === 'Performer') detailsPayload = perfData
-      if (accountType === 'Host') detailsPayload = hostData
+      if (accountType === 'Venue') detailsPayload = { ...venueData }
+      if (accountType === 'Performer') detailsPayload = { ...perfData }
+      if (accountType === 'Host') detailsPayload = { ...hostData }
+      detailsPayload.legal_acceptance = buildLegalAcceptancePayload()
 
       // Update Profile
       const { error } = await supabase.from('profiles').update({
@@ -306,6 +322,10 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
           details: detailsPayload, 
           onboarding_complete: true // 🟢 Reverted back to your original working DB column name
       }).eq('id', session.user.id)
+
+      if (!error && typeof window !== 'undefined') {
+          localStorage.setItem(`bhnl_legal_accepted_${session.user.id}`, CURRENT_LEGAL_VERSION)
+      }
 
       // 🟢 SILENT CRASH FIX: Stop and display the exact database error if one occurs!
       if (error) {
@@ -339,29 +359,72 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
   return (
     <div className="min-h-screen bg-[#050505] flex items-center justify-center p-4">
         
-        {/* STEP 1: AGREEMENTS (Preserved) */}
+        {/* STEP 1: COMPREHENSIVE LEGAL AGREEMENTS */}
         {step === 1 && (
-            <div className="w-full max-w-sm bg-black border border-gray-800 p-8 rounded-3xl shadow-2xl animate-fade-in">
-                <h2 className="text-3xl font-['Bebas_Neue'] text-blue-400 mb-6 tracking-wider text-center">What's Boppin!<br/><span className="text-white text-xl">Let's get you signed up.</span></h2>
-                
-                <div className="space-y-4 mb-8">
-                    <label className="flex items-start gap-3 cursor-pointer">
-                        <input type="checkbox" checked={agreeTerms} onChange={e => setAgreeTerms(e.target.checked)} className="mt-1 w-5 h-5 accent-blue-500" />
-                        <span className="text-sm text-gray-300 font-bold">I agree to the Terms of Service and Privacy Policy.</span>
-                    </label>
-                    <label className="flex items-start gap-3 cursor-pointer">
-                        <input type="checkbox" checked={agreeAge} onChange={e => setAgreeAge(e.target.checked)} className="mt-1 w-5 h-5 accent-blue-500" />
-                        <span className="text-sm text-gray-300 font-bold">I confirm that I am at least 18 years of age.</span>
-                    </label>
+            <div className="w-full max-w-xl bg-[#090d1c] border border-blue-500/30 p-6 sm:p-8 rounded-3xl shadow-2xl animate-fade-in">
+                <h2 className="text-3xl font-['Bebas_Neue'] text-blue-400 mb-2 tracking-wider text-center">
+                    What&apos;s Boppin!<br />
+                    <span className="text-white text-xl">Review &amp; Accept User Agreements</span>
+                </h2>
+                <p className="text-xs text-gray-400 text-center mb-5">
+                    Please review our Privacy Policy, Terms of Service, Safety Waiver, and Community Rules and check all boxes below to create your profile.
+                </p>
+
+                <div className="mb-4 bg-black/50 border border-white/10 rounded-2xl p-3">
+                    <div className="flex items-center justify-between mb-2 px-1">
+                        <span className="text-[10px] font-bold uppercase tracking-widest text-gray-400">
+                            📖 Read Official Policies
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setViewingLegalDocId('tos')}
+                            className="text-[10px] font-bold uppercase tracking-widest text-blue-400 hover:text-blue-300"
+                        >
+                            Open Full Reader →
+                        </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                        {LEGAL_DOCUMENTS.map(doc => (
+                            <button
+                                key={doc.id}
+                                type="button"
+                                onClick={() => setViewingLegalDocId(doc.id)}
+                                className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-blue-600/20 border border-white/10 hover:border-blue-500/40 text-[10px] font-semibold text-gray-300 hover:text-white transition-all flex items-center gap-1"
+                            >
+                                <span>{doc.icon}</span>
+                                <span>{doc.shortTitle}</span>
+                            </button>
+                        ))}
+                    </div>
+                </div>
+
+                <div className="mb-6">
+                    <LegalConsentChecklist
+                        checkedMap={checkedLegalMap}
+                        onToggleKey={key => setCheckedLegalMap(prev => ({ ...prev, [key]: !prev[key] }))}
+                        onToggleAll={nextVal => {
+                            const next = {}
+                            REQUIRED_CONSENT_ITEMS.forEach(i => { next[i.key] = nextVal })
+                            setCheckedLegalMap(next)
+                        }}
+                        onOpenDoc={docId => setViewingLegalDocId(docId)}
+                    />
                 </div>
 
                 <button 
-                    disabled={!agreeTerms || !agreeAge} 
+                    disabled={!allLegalChecked} 
                     onClick={() => setStep(2)} 
                     className="w-full bg-blue-600 hover:bg-blue-500 disabled:bg-gray-800 disabled:text-gray-600 text-white py-4 rounded-xl font-bold uppercase tracking-widest transition-colors"
                 >
-                    Continue
+                    {allLegalChecked ? 'Accept & Continue' : 'Check All 5 Boxes Above to Continue'}
                 </button>
+
+                {viewingLegalDocId && (
+                    <LegalDocumentsViewer
+                        initialDocId={viewingLegalDocId}
+                        onClose={() => setViewingLegalDocId(null)}
+                    />
+                )}
             </div>
         )}
 

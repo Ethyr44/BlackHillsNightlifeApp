@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { supabase } from './supabaseClient'
 import { GRADIENTS } from './themeConstants'
-import { compressImageToWebP } from './utils'
+import { uploadMediaToBucket } from './utils'
 
 // ── gradient preview helper ─────────────────────────────────────────────────
 // Maps the Tailwind class string to a CSS gradient for the preview swatch,
@@ -74,22 +74,12 @@ export default function ThemeEditorModal({ session, profile, onClose, onUpdate }
       if (!rawFile) return
       setUploading(true)
 
-      const file = await compressImageToWebP(rawFile, 1200, 0.82)
-      const fileExt = file.name.split('.').pop()
-      const fileName = `${session.user.id}-${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${fileExt}`
-
-      const { error: uploadError } = await supabase.storage
-        .from('avatars')
-        .upload(fileName, file)
-
-      if (uploadError) throw uploadError
-
-      const { data } = supabase.storage.from('avatars').getPublicUrl(fileName)
+      const res = await uploadMediaToBucket(supabase, 'avatars', rawFile, session.user.id)
 
       if (type === 'profile') {
-        setProfilePic(data.publicUrl)
+        setProfilePic(res.publicUrl)
       } else if (type === 'slideshow') {
-        setSlideshow(prev => [...prev, data.publicUrl])
+        setSlideshow(prev => [...prev, res.publicUrl])
       }
     } catch (error) {
       alert(`Upload failed: ${error.message}`)
@@ -167,7 +157,7 @@ export default function ThemeEditorModal({ session, profile, onClose, onUpdate }
 
             {/* ── Avatar ──────────────────────────────────────────────── */}
             <div className="bg-white/[0.03] border border-white/[0.07] rounded-2xl p-4">
-              <SectionLabel>Avatar Image</SectionLabel>
+              <SectionLabel>Avatar Image / Animated GIF</SectionLabel>
               <div className="flex items-center gap-4">
                 <div className="relative">
                   <img
@@ -188,21 +178,28 @@ export default function ThemeEditorModal({ session, profile, onClose, onUpdate }
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4-4 4 4 4-8 4 8" />
                   </svg>
-                  {uploading ? 'Uploading…' : 'Change Avatar'}
+                  {uploading ? 'Uploading…' : 'Upload Photo / GIF'}
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/*,image/gif,.gif"
                     onChange={e => handleImageUpload(e, 'profile')}
                     className="hidden"
                     disabled={uploading}
                   />
                 </label>
               </div>
+              <input
+                type="url"
+                value={profilePic}
+                onChange={e => setProfilePic(e.target.value)}
+                placeholder="Or paste direct GIF / Image URL..."
+                className="w-full mt-3 bg-black/40 border border-white/[0.08] focus:border-blue-500/50 rounded-xl px-3 py-2 text-[11px] text-white placeholder-white/30 outline-none"
+              />
             </div>
 
             {/* ── Slideshow ───────────────────────────────────────────── */}
             <div className="bg-white/[0.03] border border-white/[0.07] rounded-2xl p-4">
-              <SectionLabel>Cover Slideshow</SectionLabel>
+              <SectionLabel>Cover Slideshow (Photos / GIFs)</SectionLabel>
               <div className="flex flex-wrap gap-2 mb-3">
                 {slideshow.map((url, i) => (
                   <div key={i} className="relative group">
@@ -227,7 +224,7 @@ export default function ThemeEditorModal({ session, profile, onClose, onUpdate }
                   <span className="text-[8px] text-white/30 font-bold uppercase tracking-widest">Add</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/*,image/gif,.gif"
                     onChange={e => handleImageUpload(e, 'slideshow')}
                     className="hidden"
                     disabled={uploading}

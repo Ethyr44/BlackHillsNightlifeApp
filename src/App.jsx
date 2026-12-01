@@ -10,6 +10,7 @@ import GlobalHeader from './GlobalHeader'
 import BottomNav from './BottomNav'
 import BackgroundManager from './BackgroundManager'
 import { awardLifestylePoints, getTodayBlackHillsKey } from './utils'
+import LegalAgreementGate, { hasUserAcceptedCurrentLegal } from './LegalAgreements'
 
 // 🟢 NEW: Direct Code Splitting for the flattened navigation & overlays
 const PublicProfile = lazy(() => import('./PublicProfile'))
@@ -448,6 +449,19 @@ function MainApp() {
               }
           }} 
       />
+  }
+
+  // 🟢 MANDATORY LEGAL AGREEMENTS GATE:
+  // Any authenticated user who has not yet completed the current User Agreements & Privacy Policy checklist
+  // must complete it before entering the app.
+  const isTempGuest = currentUser?.account_type === 'Temp/Guest' || currentUser?.account_type === 'Temp_Crawl';
+  if (currentUser && !isTempGuest && !hasUserAcceptedCurrentLegal(currentUser)) {
+      return (
+          <LegalAgreementGate
+              currentUser={currentUser}
+              onAccepted={(updatedUser) => setCurrentUser(updatedUser)}
+          />
+      )
   }
 
   const effectiveUser = simulatedRole ? { ...currentUser, account_type: simulatedRole } : currentUser;

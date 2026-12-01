@@ -1,4 +1,5 @@
 import React from 'react'
+import { LegalDocumentsViewer, CURRENT_LEGAL_VERSION } from './LegalAgreements'
 
 export default function About() {
   return (
@@ -45,6 +46,19 @@ export default function About() {
                     </p>
                 </div>
             </div>
+        </div>
+
+        {/* Legal, Privacy & Terms Section */}
+        <div className="bg-black/60 border border-gray-800 rounded-3xl p-6 shadow-lg">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4 border-b border-gray-800 pb-4">
+                <h3 className="text-3xl font-['Bebas_Neue'] text-white tracking-widest">
+                    Legal, Privacy &amp; Terms
+                </h3>
+                <span className="text-[10px] font-bold uppercase tracking-widest px-3 py-1 rounded-full bg-blue-500/10 text-blue-300 border border-blue-500/25">
+                    Policy Version {CURRENT_LEGAL_VERSION}
+                </span>
+            </div>
+            <LegalDocumentsViewer embedded={true} />
         </div>
 
         {/* Support Section */}

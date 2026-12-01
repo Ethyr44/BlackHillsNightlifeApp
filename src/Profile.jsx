@@ -10,7 +10,12 @@ import ProfileHost from './ProfileHost'
 import ProfilePerformer from './ProfilePerformer'
 import { GRADIENTS } from './themeConstants'
 import { toast } from './GlobalToast'
-import { CONSUMABLE_CATALOG, consumeInventoryAsset } from './utils'
+import {
+  CONSUMABLE_CATALOG,
+  consumeInventoryAsset,
+  uploadMediaToBucket,
+  extractMediaFromClipboardEvent
+} from './utils'
 
 const SongBook = lazy(() => import('./Songbook'))
 
@@ -97,6 +102,9 @@ export default function Profile({ session }) {
   const [showInventory, setShowInventory] = useState(false)
   const [posts, setPosts] = useState([])
   const [newPostText, setNewPostText] = useState('')
+  const [postMediaFile, setPostMediaFile] = useState(null)
+  const [postMediaPreview, setPostMediaPreview] = useState(null)
+  const [isPostingStatus, setIsPostingStatus] = useState(false)
   const [friendsCount, setFriendsCount] = useState(0)
   const [setlistTrigger, setSetlistTrigger] = useState(0)
 
@@ -164,10 +172,60 @@ export default function Profile({ session }) {
     }
   }
 
+  const handleProfileMediaSelect = (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    if (postMediaPreview && postMediaPreview.startsWith('blob:')) URL.revokeObjectURL(postMediaPreview)
+    setPostMediaFile(file)
+    setPostMediaPreview(URL.createObjectURL(file))
+  }
+
+  const handleProfilePostPaste = (e) => {
+    const { file, gifUrl } = extractMediaFromClipboardEvent(e)
+    if (file) {
+      e.preventDefault()
+      if (postMediaPreview && postMediaPreview.startsWith('blob:')) URL.revokeObjectURL(postMediaPreview)
+      setPostMediaFile(file)
+      setPostMediaPreview(URL.createObjectURL(file))
+      toast.success('GIF / Photo attached!')
+    } else if (gifUrl && !postMediaFile) {
+      e.preventDefault()
+      setPostMediaPreview(gifUrl)
+      toast.success('GIF link attached!')
+    }
+  }
+
   const handlePostSubmit = async () => {
-    if (!newPostText.trim()) return
-    const { error } = await supabase.from('posts').insert([{ author_id: session.user.id, content: newPostText, likes: 0, comments: 0 }])
-    if (!error) { setNewPostText(''); fetchProfileData() }
+    if (!newPostText.trim() && !postMediaFile && !postMediaPreview) return
+    setIsPostingStatus(true)
+    let imageUrl = (!postMediaFile && postMediaPreview && postMediaPreview.startsWith('http')) ? postMediaPreview : null
+
+    if (postMediaFile) {
+      try {
+        const res = await uploadMediaToBucket(supabase, 'post_images', postMediaFile, session.user.id)
+        imageUrl = res.publicUrl
+      } catch (err) {
+        toast.error('Image / GIF upload failed: ' + err.message)
+        setIsPostingStatus(false)
+        return
+      }
+    }
+
+    const { error } = await supabase
+      .from('posts')
+      .insert([{ author_id: session.user.id, content: newPostText, image_url: imageUrl, likes: 0, comments: 0 }])
+
+    if (!error) {
+      setNewPostText('')
+      if (postMediaPreview && postMediaPreview.startsWith('blob:')) URL.revokeObjectURL(postMediaPreview)
+      setPostMediaFile(null)
+      setPostMediaPreview(null)
+      toast.success('Status updated!')
+      fetchProfileData()
+    } else {
+      toast.error('Could not post status: ' + error.message)
+    }
+    setIsPostingStatus(false)
   }
 
   const handleUpdatePrefs = async (type, item) => {
@@ -285,13 +343,49 @@ export default function Profile({ session }) {
           <h3 style={{ fontFamily: "'Plus Jakarta Sans', sans-serif", fontSize: 20, fontWeight: 800, color: '#fff', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 14, marginTop: 6 }}>
             My Updates
           </h3>
-          <div style={{ display: 'flex', gap: 8 }}>
+
+          {postMediaPreview && (
+            <div className="relative inline-block mb-3">
+              <img
+                src={postMediaPreview}
+                alt="Status GIF / Photo Preview"
+                className="h-28 rounded-xl border border-white/15 object-contain bg-black/40"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (postMediaPreview.startsWith('blob:')) URL.revokeObjectURL(postMediaPreview)
+                  setPostMediaFile(null)
+                  setPostMediaPreview(null)
+                }}
+                className="absolute -top-2 -right-2 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold bg-black/80 text-white border border-white/20"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <label
+              title="Upload Photo or GIF"
+              className="w-10 h-10 rounded-full flex items-center justify-center cursor-pointer flex-shrink-0 transition-colors hover:bg-white/10"
+              style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', color: 'rgba(255,255,255,0.7)' }}
+            >
+              <span className="text-[10px] font-black tracking-tighter">GIF</span>
+              <input
+                type="file"
+                accept="image/*,image/gif,.gif"
+                onChange={handleProfileMediaSelect}
+                className="hidden"
+              />
+            </label>
             <input
               type="text"
               value={newPostText}
               onChange={e => setNewPostText(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && handlePostSubmit()}
-              placeholder="What's your vibe today?"
+              onPaste={handleProfilePostPaste}
+              onKeyDown={e => e.key === 'Enter' && !isPostingStatus && handlePostSubmit()}
+              placeholder="What's your vibe today? (Paste or upload a GIF)"
               style={{
                 flex: 1,
                 background: 'rgba(0,0,0,0.3)',
@@ -308,6 +402,7 @@ export default function Profile({ session }) {
             />
             <button
               onClick={handlePostSubmit}
+              disabled={isPostingStatus || (!newPostText.trim() && !postMediaFile && !postMediaPreview)}
               style={{
                 background: `linear-gradient(135deg, ${dynamicSecondary}, #4f8cff)`,
                 border: 'none',
@@ -321,11 +416,12 @@ export default function Profile({ session }) {
                 cursor: 'pointer',
                 boxShadow: `0 4px 16px ${dynamicSecondary}44`,
                 transition: 'opacity 0.2s, transform 0.15s',
+                opacity: isPostingStatus || (!newPostText.trim() && !postMediaFile && !postMediaPreview) ? 0.4 : 1,
               }}
               onMouseEnter={e => { e.currentTarget.style.opacity = '0.85'; e.currentTarget.style.transform = 'scale(1.03)' }}
               onMouseLeave={e => { e.currentTarget.style.opacity = '1'; e.currentTarget.style.transform = 'scale(1)' }}
             >
-              Post
+              {isPostingStatus ? '...' : 'Post'}
             </button>
           </div>
         </SectionCard>

@@ -7,6 +7,8 @@ import MapDeployGift from './MapDeployGift'
 import {
   getDistanceInFeet,
   getBlackHillsDate,
+  getTodayBlackHillsKey,
+  getBlackHillsDayStartUtcIso,
   parseEventBlackHillsDate,
   doesEventOccurOnDate,
   getEventCategory,
@@ -75,8 +77,53 @@ export default function Map({ currentUser, onViewEntity }) {
     setFilters(prev => ({ ...prev, [key]: !prev[key] }));
   };
 
+  // Broadcasts an in-app notification to all users when daily GeoGifts respawn
+  const notifyUsersGeoGiftsRespawned = async (giftCount, forceBroadcast = false) => {
+    try {
+      const todayKey = getTodayBlackHillsKey()
+      const dayStartIso = getBlackHillsDayStartUtcIso()
+
+      if (!forceBroadcast) {
+        // Ensure auto-respawn only broadcasts once per Black Hills calendar day
+        const { data: existingToday } = await supabase
+          .from('notifications')
+          .select('id')
+          .eq('title', '🎁 Daily GeoGifts Respawned!')
+          .gte('created_at', dayStartIso)
+          .limit(1)
+        if (existingToday && existingToday.length > 0) {
+          if (currentUser?.id) {
+            localStorage.setItem(`bhnl_geogift_notified_${currentUser.id}_${todayKey}`, '1')
+          }
+          return
+        }
+      }
+
+      const { data: allProfiles } = await supabase.from('profiles').select('id')
+      if (!allProfiles || allProfiles.length === 0) return
+
+      const countLabel = giftCount > 0 ? `${giftCount} fresh GeoGifts` : 'Fresh GeoGifts'
+      const rows = allProfiles.map(u => ({
+        user_id: u.id,
+        title: '🎁 Daily GeoGifts Respawned!',
+        content: `${countLabel} have successfully respawned near Black Hills venues for today! Tap to open the Map and claim them.`
+      }))
+
+      for (let i = 0; i < rows.length; i += 100) {
+        await supabase.from('notifications').insert(rows.slice(i, i + 100))
+      }
+
+      if (currentUser?.id) {
+        localStorage.setItem(`bhnl_geogift_notified_${currentUser.id}_${todayKey}`, '1')
+      }
+    } catch (err) {
+      console.warn('GeoGift respawn notification error:', err)
+    }
+  }
+
   // Spawns daily GeoGifts within 100ft of existing venues, prioritizing venues with events today
-  const spawnDailyVenueGeoGifts = async (venueList) => {
+  const spawnDailyVenueGeoGifts = async (venueList, options = {}) => {
+    const { notifyUsers = true, forceBroadcast = false } = options
     const validVenues = (venueList || []).filter(
       v => v.lat !== null && v.lat !== undefined && v.lng !== null && v.lng !== undefined && !isNaN(parseFloat(v.lat)) && !isNaN(parseFloat(v.lng))
     )
@@ -117,12 +164,20 @@ export default function Map({ currentUser, onViewEntity }) {
       const { error: rpcErr } = await supabase.rpc('regenerate_daily_gifts')
       if (!rpcErr) {
         const { data: rpcGifts } = await supabase.from('geo_gifts').select('*')
-        return rpcGifts || []
+        const finalGifts = rpcGifts || []
+        if (notifyUsers && finalGifts.length > 0) {
+          await notifyUsersGeoGiftsRespawned(finalGifts.length, forceBroadcast)
+        }
+        return finalGifts
       }
       console.error('GeoGift auto-spawn error:', error)
       return []
     }
-    return inserted || []
+    const finalInserted = inserted || []
+    if (notifyUsers && finalInserted.length > 0) {
+      await notifyUsersGeoGiftsRespawned(finalInserted.length, forceBroadcast)
+    }
+    return finalInserted
   }
 
   useEffect(() => {
@@ -253,15 +308,20 @@ export default function Map({ currentUser, onViewEntity }) {
 
   function initializeMap() {
     if (!mapRef.current || !window.google) return
-    const map = new window.google.maps.Map(mapRef.current, {
+    const mapOptions = {
       center: mapCenter,
       zoom: 13,
       disableDefaultUI: true, // Hides the general elements
       zoomControl: false,     // Explicitly kills the zoom buttons
       mapTypeControl: false,  // Explicitly kills the satellite toggle
-        gestureHandling: 'greedy', // 🟢 THIS fixes the two-finger requirement on mobile
+      gestureHandling: 'greedy', // 🟢 THIS fixes the two-finger requirement on mobile
       mapId: 'e48372c619f58e7f83289663'
-    })
+    }
+    // Keep the Map ID's consistent primary style on mobile devices in OS Dark Mode so street lines never turn too dark
+    if (window.google.maps.ColorScheme?.LIGHT) {
+      mapOptions.colorScheme = window.google.maps.ColorScheme.LIGHT
+    }
+    const map = new window.google.maps.Map(mapRef.current, mapOptions)
     setMapInstance(map)
   }
 
@@ -631,19 +691,22 @@ export default function Map({ currentUser, onViewEntity }) {
   const handleForceRegenerate = async () => {
       if (!window.confirm("This will wipe all current Geo-Gifts and respawn new ones within 100ft of existing venues (prioritizing venues with events today). Proceed?")) return;
       
-      const spawned = await spawnDailyVenueGeoGifts(venues)
+      const spawned = await spawnDailyVenueGeoGifts(venues, { notifyUsers: true, forceBroadcast: true })
       if (spawned.length > 0) {
           setGeoGifts(spawned)
-          alert(`Success! ${spawned.length} new venue Geo-Gifts have dropped within 100ft of venues.`)
+          alert(`Success! ${spawned.length} new venue Geo-Gifts have dropped within 100ft of venues & users were notified.`)
       } else {
           // Fallback to RPC if direct insert was blocked by RLS
           const { error } = await supabase.rpc('regenerate_daily_gifts')
           if (error) {
               alert("Error regenerating: " + error.message)
           } else {
-              alert("Success! New venue caches have dropped.")
               const { data } = await supabase.from('geo_gifts').select('*')
-              if (data) setGeoGifts(data)
+              if (data) {
+                  setGeoGifts(data)
+                  await notifyUsersGeoGiftsRespawned(data.length, true)
+              }
+              alert("Success! New venue caches have dropped & users were notified.")
           }
       }
   }

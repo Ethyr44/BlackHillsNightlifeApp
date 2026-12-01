@@ -50,8 +50,14 @@ export default function AdminPanel({ session, setSimulatedRole, setShowSplash, s
       {activeTab === 'Debug' && <AdminDebug setSimulatedRole={setSimulatedRole} setShowSplash={setShowSplash} setTestOnboardingType={setTestOnboardingType} />}
 
       {activeModal && (
-        <div className="fixed inset-0 bg-black/90 z-[100] flex items-center justify-center p-4 backdrop-blur-sm animate-fade-in">
-          <div className="bg-[#090812] w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl border border-gray-800 p-6 relative hide-scrollbar">
+        <div
+          onClick={() => setActiveModal(null)}
+          className="fixed inset-0 bg-black/90 z-[200] flex items-center justify-center p-4 backdrop-blur-sm animate-fade-in cursor-pointer"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="bg-[#090812] w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl border border-gray-800 p-6 relative hide-scrollbar cursor-default"
+          >
             {/* Close Button */}
             <button 
               onClick={() => setActiveModal(null)} 

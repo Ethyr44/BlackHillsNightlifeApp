@@ -177,6 +177,26 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
   const [commentCount, setCommentCount] = useState(() => item?.data?.initialCommentCount ?? 0)
   const commentFileInputRef = useRef(null)
 
+  // Close open emoji reaction picker when clicking or tapping anywhere outside of it
+  useEffect(() => {
+    if (!openPickerTarget) return
+    const handleOutside = (e) => {
+      if (e.target && e.target.closest && e.target.closest('[data-reaction-picker="true"]')) return
+      setOpenPickerTarget(null)
+    }
+    const handleKey = (e) => {
+      if (e.key === 'Escape') setOpenPickerTarget(null)
+    }
+    document.addEventListener('mousedown', handleOutside)
+    document.addEventListener('touchstart', handleOutside, { passive: true })
+    document.addEventListener('keydown', handleKey)
+    return () => {
+      document.removeEventListener('mousedown', handleOutside)
+      document.removeEventListener('touchstart', handleOutside)
+      document.removeEventListener('keydown', handleKey)
+    }
+  }, [openPickerTarget])
+
   useEffect(() => {
     if (!item?.data?.id || !currentUser?.id) return
     // Use batch-loaded counts from MainFeed when available
@@ -613,6 +633,7 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
 
           <button
             type="button"
+            data-reaction-picker="true"
             onClick={() => setOpenPickerTarget(prev => (prev === 'post' ? null : 'post'))}
             className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider transition-all duration-150 hover:scale-105 active:scale-95"
             style={{ color: openPickerTarget === 'post' ? '#f5c542' : 'rgba(255,255,255,0.4)' }}
@@ -634,6 +655,7 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
         {/* Inline Post Reaction Picker */}
         {openPickerTarget === 'post' && (
           <div
+            data-reaction-picker="true"
             className="absolute left-4 bottom-12 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full animate-scale-in"
             style={{
               background: 'rgba(10,16,32,0.96)',
@@ -761,6 +783,7 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
 
                       <button
                         type="button"
+                        data-reaction-picker="true"
                         onClick={() => setOpenPickerTarget(prev => (prev === c.id ? null : c.id))}
                         className="text-[9px] font-bold uppercase tracking-wider transition-colors"
                         style={{ color: openPickerTarget === c.id ? '#f5c542' : 'rgba(255,255,255,0.4)' }}
@@ -780,6 +803,7 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
                       {/* Inline Comment Reaction Picker */}
                       {openPickerTarget === c.id && (
                         <div
+                          data-reaction-picker="true"
                           className="absolute left-0 bottom-6 z-30 flex items-center gap-1 px-2 py-1 rounded-full animate-scale-in"
                           style={{
                             background: 'rgba(10,16,32,0.96)',

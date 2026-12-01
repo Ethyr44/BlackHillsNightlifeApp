@@ -177,8 +177,14 @@ export default function KCrawlManager({ session, onExit }) {
 
             {/* THE DETAILS & CONTROL MODAL */}
             {selectedSession && (
-                <div className="fixed inset-0 bg-black/90 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
-                    <div className="bg-gray-900 border border-gray-700 rounded-3xl w-full max-w-md p-6 shadow-2xl animate-slide-up-fast">
+                <div
+                    onClick={() => setSelectedSession(null)}
+                    className="fixed inset-0 bg-black/90 backdrop-blur-sm z-[200] flex items-center justify-center p-4 cursor-pointer"
+                >
+                    <div
+                        onClick={e => e.stopPropagation()}
+                        className="bg-gray-900 border border-gray-700 rounded-3xl w-full max-w-md p-6 shadow-2xl animate-slide-up-fast cursor-default"
+                    >
                         <div className="flex justify-between items-start mb-6 border-b border-gray-800 pb-4">
                             <div>
                                 <h3 className="text-2xl font-['Bebas_Neue'] text-white tracking-widest">{selectedSession.title || selectedSession.session_title || 'Crawl Stage'}</h3>

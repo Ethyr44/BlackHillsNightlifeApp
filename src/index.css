@@ -609,3 +609,22 @@ html[data-theme="light"] .bg-\[\#4f8cff\] {
     -0.85px  0.85px 0 rgba(0, 0, 0, 0.94),
      0.85px  0.85px 0 rgba(0, 0, 0, 0.94) !important;
 }
+
+/* Mobile Map Street Visibility Boost:
+   Brightens Google Maps road/street canvas & tiles on mobile screens without affecting DOM marker pins */
+@media (max-width: 768px), (pointer: coarse) {
+  #map .gm-style canvas,
+  #map .gm-style img[src*="maps.googleapis.com/maps/vt"],
+  #map .gm-style img[src*="khms"] {
+    filter: brightness(1.42) contrast(1.18) saturate(1.08);
+  }
+}
+
+/* Guarantee iOS Safari & mobile browsers reliably fire tap-outside-to-close clicks on all modal backdrops */
+div.fixed.inset-0:not(.pointer-events-none) {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+div.fixed.inset-0:not(.pointer-events-none) > * {
+  cursor: default;
+}

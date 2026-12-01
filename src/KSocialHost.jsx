@@ -1138,11 +1138,11 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
             {showSettingsModal && (
                 <div
                     onClick={() => setShowSettingsModal(false)}
-                    className="fixed inset-0 bg-black/90 z-50 flex items-center justify-center p-4 animate-fade-in backdrop-blur-sm"
+                    className="fixed inset-0 bg-black/90 z-[200] flex items-center justify-center p-4 animate-fade-in backdrop-blur-sm cursor-pointer"
                 >
                     <div
                         onClick={e => e.stopPropagation()}
-                        className="bg-[#090812] border border-gray-800 p-6 rounded-3xl w-full max-w-sm shadow-2xl"
+                        className="bg-[#090812] border border-gray-800 p-6 rounded-3xl w-full max-w-sm shadow-2xl cursor-default"
                     >
                         <h3 className="text-2xl font-['Bebas_Neue'] text-white tracking-widest mb-4">Stage Settings</h3>
                         <div className="space-y-4">

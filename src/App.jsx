@@ -9,7 +9,7 @@ import { GlobalToast } from './GlobalToast'
 import GlobalHeader from './GlobalHeader'
 import BottomNav from './BottomNav'
 import BackgroundManager from './BackgroundManager'
-import { awardLifestylePoints, getTodayBlackHillsKey } from './utils'
+import { awardLifestylePoints, getTodayBlackHillsKey, getBlackHillsDayStartUtcIso } from './utils'
 import LegalAgreementGate, { hasUserAcceptedCurrentLegal } from './LegalAgreements'
 
 // 🟢 NEW: Direct Code Splitting for the flattened navigation & overlays
@@ -188,6 +188,42 @@ function MainApp() {
                     lifestyle_points: rewardRes.newTotal ?? prev.lifestyle_points,
                     details: rewardRes.updatedDetails
                 } : prev)
+            }
+
+            // Ensure user receives an in-app notification once per day confirming daily GeoGifts have respawned
+            const geoGiftLocalKey = `bhnl_geogift_notified_${uid}_${todayKey}`
+            if (!localStorage.getItem(geoGiftLocalKey)) {
+                localStorage.setItem(geoGiftLocalKey, 'checking')
+                const dayStartIso = getBlackHillsDayStartUtcIso()
+                const [{ data: existingGeoNotif }, { count: activeGeoCount }] = await Promise.all([
+                    supabase
+                        .from('notifications')
+                        .select('id')
+                        .eq('user_id', uid)
+                        .eq('title', '🎁 Daily GeoGifts Respawned!')
+                        .gte('created_at', dayStartIso)
+                        .limit(1),
+                    supabase
+                        .from('geo_gifts')
+                        .select('*', { count: 'exact', head: true })
+                        .gte('expires_at', new Date().toISOString())
+                ])
+
+                if (!existingGeoNotif || existingGeoNotif.length === 0) {
+                    if ((activeGeoCount || 0) > 0) {
+                        await supabase.from('notifications').insert([{
+                            user_id: uid,
+                            title: '🎁 Daily GeoGifts Respawned!',
+                            content: `${activeGeoCount} fresh GeoGifts have successfully respawned near Black Hills venues for today! Tap to open the Map and claim them.`
+                        }])
+                        localStorage.setItem(geoGiftLocalKey, '1')
+                    } else {
+                        // Gifts haven't respawned yet today; allow Map respawn to trigger the notification
+                        localStorage.removeItem(geoGiftLocalKey)
+                    }
+                } else {
+                    localStorage.setItem(geoGiftLocalKey, '1')
+                }
             }
         }
         
@@ -572,6 +608,11 @@ function MainApp() {
       const titleStr = (notif.title || '').toLowerCase();
       const contentStr = (notif.content || '').toLowerCase();
       
+      const isGeoGift =
+          typeStr.includes('geogift') ||
+          titleStr.includes('geogift') ||
+          contentStr.includes('geogift') ||
+          titleStr.includes('cache claimed');
       const isCommunity =
           typeStr.includes('community') ||
           titleStr.includes('community board') ||
@@ -580,8 +621,12 @@ function MainApp() {
       const isEvent = typeStr.includes('event') || titleStr.includes('event');
       const isLpReward = titleStr.includes('l$') || contentStr.includes('l$');
 
-      // 0. Community Board Updates -> Navigate directly to the Community Board post
-      if (isCommunity) {
+      // 0a. GeoGifts Respawned / Claimed -> Navigate straight to the Live Map
+      if (isGeoGift) {
+          setSearchParams({ tab: 'Map' });
+      }
+      // 0b. Community Board Updates -> Navigate directly to the Community Board post
+      else if (isCommunity) {
           const match = (notif.content || '').match(/\[post:([^\]]+)\]/i);
           const postId = notif.target_id || (match ? match[1] : '');
           if (postId) {

@@ -13,6 +13,7 @@ import {
   doesEventOccurOnDate,
   getEventCategory,
   applyXpProgressToDetails,
+  recordVenueVisit,
 } from './utils'
 
 // Generates coordinates guaranteed to be 25ft–85ft (within 100ft) of a venue
@@ -605,59 +606,20 @@ export default function Map({ currentUser, onViewEntity }) {
                   return
               }
 
-              const { data: pointsEarned, error } = await supabase.rpc('link_venue', {
-                  p_user_id: currentUser.id,
-                  p_username: currentUser.username,
-                  p_venue_name: venue.name
-              })
+              const visitRes = await recordVenueVisit(supabase, currentUser, venue.name, { source: 'map' })
 
-              if (error) {
-                  alert("Link Failed: " + error.message)
-              } else {
-                  if (pointsEarned === 44) {
-                      alert(`🎉 NEW DISCOVERY! You successfully Linked with ${venue.name} for the first time and earned 44 L$!`)
+              if (!visitRes.ok) {
+                  alert("Link Failed: " + (visitRes.message || 'Unable to check in.'))
+              } else if (visitRes.bonusApplied) {
+                  if (visitRes.isFirstDiscovery) {
+                      alert(`🎉 NEW DISCOVERY! You successfully Linked with ${venue.name} for the first time and earned +${visitRes.visitPoints} L$!\n\nShared to your status & feed: "${visitRes.statusPostText}"`)
                   } else {
-                      alert(`✅ Welcome back to ${venue.name}! You earned 22 L$ for Linking.`)
+                      alert(`✅ Checked into ${venue.name}! You earned +${visitRes.visitPoints} L$.\n\nShared to your status & feed: "${visitRes.statusPostText}"`)
                   }
-                  
-                  // Advance RPG Level XP for Venue Link L$ earned
-                  const earnedLinkLp = Number(pointsEarned || 22)
-                  let linkXp = null
-                  const { data: freshLinkProf } = await supabase
-                      .from('profiles')
-                      .select('id, lifestyle_points, details')
-                      .eq('id', currentUser.id)
-                      .maybeSingle()
-                  if (freshLinkProf) {
-                      // link_venue already added earnedLinkLp to lifestyle_points, so pass pre-link baseline
-                      const baselineProf = {
-                          ...freshLinkProf,
-                          lifestyle_points: Math.max(0, Number(freshLinkProf.lifestyle_points || 0) - earnedLinkLp)
-                      }
-                      linkXp = applyXpProgressToDetails(baselineProf, earnedLinkLp)
-                      await supabase.from('profiles').update({ details: linkXp.details }).eq('id', currentUser.id)
-                  }
-
-                  // 🟢 NEW: Log the check-in for the Live Counter
-                  await supabase.from('venue_checkins').insert([{
-                      user_id: currentUser.id,
-                      venue_name: venue.name
-                  }])
-              
-                  // 🟢 FIX: Trigger Notification for Engagement (+ Level Up if triggered)
-                  const linkNotifs = [{
-                      user_id: currentUser.id,
-                      title: 'Location Linked',
-                      content: `You earned +${earnedLinkLp} L$ for checking into ${venue.name}!`
-                  }]
-                  if (linkXp?.leveledUp) {
-                      linkNotifs.push({
-                          user_id: currentUser.id,
-                          title: `⭐ Level Up! Lvl ${linkXp.nextLevel}`,
-                          content: `You reached Lvl ${linkXp.nextLevel} (${linkXp.nextLifetimeXp.toLocaleString()} total L$ XP)!`
-                      })
-                  }
-                  await supabase.from('notifications').insert(linkNotifs)
+              } else if (visitRes.cooldownActive) {
+                  alert(
+                      `📍 Checked into ${venue.name}!${visitRes.autoPosted ? `\nShared: "${visitRes.statusPostText}"` : ''}\n\n⏳ Venue Visit L$ bonuses can only be claimed once every 4 hours. Next Venue Visit bonus available in ${visitRes.remainingText}.`
+                  )
               }
               setLinkingVenue(false)
           },

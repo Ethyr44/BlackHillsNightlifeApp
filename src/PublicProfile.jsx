@@ -243,7 +243,11 @@ export default function PublicProfile({ entity, onClose, currentUser, onViewEnti
                         </div>
                         <div className="bg-black/50 border border-gray-800 rounded-xl p-4">
                             <span className="text-[9px] text-gray-500 font-bold uppercase tracking-widest block mb-1">Current Check-In</span>
-                            <p className="text-sm text-gray-500 italic">Not checked in anywhere.</p>
+                            {entity.details?.last_venue_visited && entity.details?.last_venue_visited_at && (Date.now() - new Date(entity.details.last_venue_visited_at).getTime() < 4 * 60 * 60 * 1000) ? (
+                                <p className="text-sm text-cyan-300 font-semibold">📍 {entity.details.last_venue_visited}</p>
+                            ) : (
+                                <p className="text-sm text-gray-500 italic">Not checked in anywhere.</p>
+                            )}
                         </div>
                     </div>
                 </div>

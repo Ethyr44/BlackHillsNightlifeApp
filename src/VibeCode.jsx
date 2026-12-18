@@ -5,8 +5,8 @@ import { toast } from './GlobalToast'
 import {
   parseBHNLQrPayload,
   redeemReceiptCode,
-  awardLifestylePoints,
-  applyXpProgressToDetails
+  recordVenueVisit,
+  awardLifestylePoints
 } from './utils'
 
 export default function VibeCode({
@@ -15,6 +15,7 @@ export default function VibeCode({
   onClose,
   onViewEntity,
   onOpenEntity,
+  onVenueVisitShowcase,
   onNavigateTab,
   onProfileUpdate
 }) {
@@ -134,6 +135,8 @@ export default function VibeCode({
             billTotal: `$${Number(res.subtotalUsd || 0).toFixed(2)}`,
             billPoints: res.billPoints,
             visitPoints: res.visitPoints,
+            visitCooldownActive: res.visitCooldownActive,
+            visitCooldownText: res.visitCooldownText,
             totalEarned: res.totalEarned,
             leveledUp: res.leveledUp,
             nextLevel: res.nextLevel,
@@ -244,54 +247,41 @@ export default function VibeCode({
         return
       }
 
-      // 4. Venue Check-In QR (?checkin=<venueName> or ?venue=<venueName>)
+      // 4. Venue Visit Flyer QR (?visit=<venueName> | ?checkin=<venueName> | ?venue=<venueName>)
       if (parsed.type === 'venue') {
         const venueName = parsed.venueName
-        let earnedVisitLp = 0
+        const visitRes = await recordVenueVisit(supabase, activeUser, venueName, {
+          source: parsed.source || 'flyer'
+        })
 
-        if (activeUser?.id && activeUser.account_type !== 'Temp/Guest') {
-          const { data: linkData, error: linkErr } = await supabase.rpc('link_venue', {
-            p_user_id: activeUser.id,
-            p_username: activeUser.username || 'Member',
-            p_venue_name: venueName
-          })
-          if (!linkErr && Number(linkData) > 0) {
-            earnedVisitLp = Number(linkData)
-            const { data: freshProf } = await supabase
-              .from('profiles')
-              .select('id, lifestyle_points, details')
-              .eq('id', activeUser.id)
-              .maybeSingle()
-            if (freshProf) {
-              const baselineProf = {
-                ...freshProf,
-                lifestyle_points: Math.max(0, Number(freshProf.lifestyle_points || 0) - earnedVisitLp)
-              }
-              const xpRes = applyXpProgressToDetails(baselineProf, earnedVisitLp)
-              await supabase.from('profiles').update({ details: xpRes.details }).eq('id', activeUser.id)
-              if (onProfileUpdate) onProfileUpdate({ lifestyle_points: freshProf.lifestyle_points, details: xpRes.details })
-            }
+        if (visitRes.ok && visitRes.bonusApplied && onProfileUpdate && typeof visitRes.newTotalLp === 'number') {
+          onProfileUpdate({ lifestyle_points: visitRes.newTotalLp })
+        }
+
+        if (visitRes.ok && onVenueVisitShowcase) {
+          if (visitRes.bonusApplied) {
+            toast.success(`Checked into ${venueName}! +${visitRes.visitPoints} L$`)
+          } else if (visitRes.cooldownActive) {
+            toast.success(`Welcome to ${venueName}! (4h visit bonus cooldown)`)
           }
-          await supabase.from('venue_checkins').insert([{ user_id: activeUser.id, venue_name: venueName }]).then(() => {}).catch(() => {})
-          if (earnedVisitLp > 0) {
-            await supabase.from('notifications').insert([{
-              user_id: activeUser.id,
-              title: '📍 Venue Check-In!',
-              content: `You checked into ${venueName} via QR Scanner and earned +${earnedVisitLp} L$!`
-            }]).then(() => {}).catch(() => {})
-          }
+          handleClose()
+          onVenueVisitShowcase({ venueName, visitResult: visitRes })
+          isProcessingRef.current = false
+          return
         }
 
         setScanResult({
-          ok: true,
+          ok: visitRes.ok,
           kind: 'venue',
-          title: 'Venue Checked In!',
+          title: visitRes.bonusApplied ? 'Venue Checked In!' : 'Welcome to ' + venueName,
           subtitle: venueName,
-          totalEarned: earnedVisitLp,
+          totalEarned: visitRes.visitPoints || 0,
           venueName,
-          message: earnedVisitLp > 0
-            ? `Your visit to ${venueName} has been logged and +${earnedVisitLp} L$ was added to your account.`
-            : `Your visit to ${venueName} has been logged!`
+          message: visitRes.bonusApplied
+            ? `Your visit to ${venueName} was logged (+${visitRes.visitPoints} L$) and shared to the Public Feed!`
+            : visitRes.cooldownActive
+              ? `Venue Visit L$ bonuses apply once every 4 hours. Next bonus in ${visitRes.remainingText}.`
+              : visitRes.message || `Welcome to ${venueName}!`
         })
         setScannerStatus('result')
         isProcessingRef.current = false
@@ -327,7 +317,7 @@ export default function VibeCode({
     } finally {
       isProcessingRef.current = false
     }
-  }, [profile, currentUser, stopCamera, handleClose, onOpenEntity, onViewEntity, onNavigateTab, onProfileUpdate])
+  }, [profile, currentUser, session?.user?.id, stopCamera, handleClose, onOpenEntity, onViewEntity, onVenueVisitShowcase, onNavigateTab, onProfileUpdate])
 
   // Start live camera stream & QR decode loop
   const startCameraScanner = useCallback(async (requestedFacing = facingMode) => {
@@ -719,8 +709,14 @@ export default function VibeCode({
                         <span className="font-bold text-cyan-300">+{scanResult.billPoints} L$</span>
                       </div>
                       <div className="flex justify-between text-gray-300">
-                        <span>Venue Visit Logged</span>
-                        <span className="font-bold text-blue-300">+{scanResult.visitPoints} L$</span>
+                        <span>Venue Visit Bonus</span>
+                        {scanResult.visitPoints > 0 ? (
+                          <span className="font-bold text-blue-300">+{scanResult.visitPoints} L$</span>
+                        ) : (
+                          <span className="font-bold text-gray-400">
+                            0 L$ {scanResult.visitCooldownActive ? `(4h cooldown: ${scanResult.visitCooldownText})` : ''}
+                          </span>
+                        )}
                       </div>
                       <div className="border-t border-white/10 pt-2 flex justify-between text-sm font-extrabold">
                         <span className="text-amber-300 uppercase tracking-wider">Total Deposited</span>

@@ -9,12 +9,13 @@ import { GlobalToast } from './GlobalToast'
 import GlobalHeader from './GlobalHeader'
 import BottomNav from './BottomNav'
 import BackgroundManager from './BackgroundManager'
-import { awardLifestylePoints, getTodayBlackHillsKey, getBlackHillsDayStartUtcIso, redeemReceiptCode } from './utils'
+import { awardLifestylePoints, getTodayBlackHillsKey, getBlackHillsDayStartUtcIso, redeemReceiptCode, recordVenueVisit } from './utils'
 import LegalAgreementGate, { hasUserAcceptedCurrentLegal } from './LegalAgreements'
 
 // 🟢 NEW: Direct Code Splitting for the flattened navigation & overlays
 const PublicProfile = lazy(() => import('./PublicProfile'))
 const VibeCode = lazy(() => import('./VibeCode'))
+const VenueVisitShowcaseModal = lazy(() => import('./VenueVisitShowcaseModal'))
 const Home = lazy(() => import('./Home')) // <--- ADD THIS LINE
 const MainFeed = lazy(() => import('./MainFeed'))
 const EventsFeed = lazy(() => import('./EventsFeed')) // Serves as the Venues List
@@ -80,6 +81,7 @@ function MainApp() {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState(null)
   const [showVibeCode, setShowVibeCode] = useState(false)
+  const [venueVisitShowcase, setVenueVisitShowcase] = useState(null) // { venueName, visitResult }
   const [rewardToast, setRewardToast] = useState(null) 
   const [notificationToast, setNotificationToast] = useState(null) 
   const [showNotifications, setShowNotifications] = useState(false) 
@@ -104,6 +106,13 @@ function MainApp() {
       const receiptCode = searchParams.get('receipt') || searchParams.get('receipt_code')
       if (receiptCode) {
           sessionStorage.setItem('bhnl_pending_receipt', receiptCode.trim().toUpperCase())
+      }
+      const visitVenue = searchParams.get('visit') || searchParams.get('checkin')
+      if (visitVenue) {
+          sessionStorage.setItem('bhnl_pending_visit', JSON.stringify({
+              venueName: visitVenue.trim(),
+              source: (searchParams.get('source') || 'flyer').trim().toLowerCase()
+          }))
       }
   }, [searchParams])
 
@@ -357,6 +366,44 @@ function MainApp() {
   }, [currentUser])
 
   const processedReceiptRef = useRef(null)
+  const processedVisitRef = useRef(null)
+
+  useEffect(() => {
+    const handleIncomingVenueVisitUrl = async () => {
+      if (!currentUser?.id) return
+      let targetVenue = searchParams.get('visit') || searchParams.get('checkin')
+      let visitSource = (searchParams.get('source') || 'flyer').trim().toLowerCase()
+
+      if (!targetVenue) {
+        const pendingRaw = sessionStorage.getItem('bhnl_pending_visit')
+        if (pendingRaw) {
+          try {
+            const parsed = JSON.parse(pendingRaw)
+            targetVenue = parsed.venueName
+            visitSource = parsed.source || 'flyer'
+          } catch {}
+        }
+      }
+
+      if (!targetVenue) return
+      const cleanVenue = targetVenue.trim()
+      const dedupeKey = `${cleanVenue.toLowerCase()}_${Math.floor(Date.now() / 10000)}`
+      if (!cleanVenue || processedVisitRef.current === dedupeKey) return
+      processedVisitRef.current = dedupeKey
+      sessionStorage.removeItem('bhnl_pending_visit')
+
+      if (searchParams.get('visit') || searchParams.get('checkin')) {
+        setSearchParams({ tab: activeTab }, { replace: true })
+      }
+
+      const visitRes = await recordVenueVisit(supabase, currentUser, cleanVenue, { source: visitSource })
+      if (visitRes.ok && visitRes.bonusApplied && typeof visitRes.newTotalLp === 'number') {
+        setCurrentUser(prev => prev ? { ...prev, lifestyle_points: visitRes.newTotalLp } : prev)
+      }
+      setVenueVisitShowcase({ venueName: cleanVenue, visitResult: visitRes })
+    }
+    handleIncomingVenueVisitUrl()
+  }, [currentUser?.id, searchParams])
 
   useEffect(() => {
     const handleIncomingReceiptUrl = async () => {
@@ -906,10 +953,22 @@ function MainApp() {
               setViewingEntity(entity)
               setSearchParams({ tab: activeTab, view: 'profile' })
             }}
+            onVenueVisitShowcase={(payload) => setVenueVisitShowcase(payload)}
             onNavigateTab={changeTab}
             onProfileUpdate={(patch) => {
               setCurrentUser(prev => prev ? { ...prev, ...patch } : prev)
             }}
+          />
+        </Suspense>
+      )}
+
+      {venueVisitShowcase && (
+        <Suspense fallback={null}>
+          <VenueVisitShowcaseModal
+            venueName={venueVisitShowcase.venueName}
+            visitResult={venueVisitShowcase.visitResult}
+            onClose={() => setVenueVisitShowcase(null)}
+            onOpenFullVenue={(vName) => onViewEntity(vName)}
           />
         </Suspense>
       )}

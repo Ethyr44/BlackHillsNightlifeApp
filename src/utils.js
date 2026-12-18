@@ -1209,9 +1209,14 @@ export function parseBHNLQrPayload(rawText) {
             if (join) {
                 return { type: 'ksocial', sessionId: join.trim(), raw: cleaned };
             }
-            const checkin = u.searchParams.get('checkin') || u.searchParams.get('venue');
+            const checkin = u.searchParams.get('visit') || u.searchParams.get('checkin') || u.searchParams.get('venue');
             if (checkin) {
-                return { type: 'venue', venueName: checkin.trim(), raw: cleaned };
+                return {
+                    type: 'venue',
+                    venueName: checkin.trim(),
+                    source: (u.searchParams.get('source') || 'flyer').trim().toLowerCase(),
+                    raw: cleaned
+                };
             }
             const eventId = u.searchParams.get('event');
             if (eventId) {
@@ -1225,6 +1230,310 @@ export function parseBHNLQrPayload(rawText) {
     return { type: 'unknown', raw: cleaned };
 }
 
+export const VENUE_VISIT_COOLDOWN_MS = 4 * 60 * 60 * 1000; // 4 hours in milliseconds
+
+export function formatCooldownRemaining(ms) {
+    const clamped = Math.max(0, Number(ms) || 0);
+    const totalMinutes = Math.ceil(clamped / 60000);
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    if (hours > 0 && minutes > 0) return `${hours}h ${minutes}m`;
+    if (hours > 0) return `${hours}h`;
+    return `${Math.max(1, minutes)}m`;
+}
+
+/**
+ * Unified Venue Visit engine shared by:
+ *   1. Venue Flyer QR Scans (In-App Scanner or Native Camera ?visit=...)
+ *   2. BHNL Receipt Hub QR Redemptions
+ *   3. Manual Map Venue Links / Check-Ins
+ *
+ * Enforces a strict global 4-hour cooldown on Venue Visit L$ bonuses across ALL three methods.
+ * Automatically posts "{Username} visited {VenueName}!" to the user's status & Public Feed
+ * (de-duplicated per venue within the 4-hour window so scanning a Flyer + Receipt doesn't double-post).
+ */
+export async function recordVenueVisit(supabase, currentUser, venueName, options = {}) {
+    const cleanVenue = String(venueName || '').trim();
+    if (!supabase || !cleanVenue) {
+        return { ok: false, bonusApplied: false, visitPoints: 0, message: 'Invalid venue name.' };
+    }
+
+    const {
+        source = 'flyer', // 'flyer' | 'receipt' | 'map'
+        skipNotification = false,
+        skipToast = false
+    } = options;
+
+    let activeUser = currentUser?.id ? currentUser : null;
+    if (!activeUser) {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const authUser = sessionData?.session?.user;
+        if (authUser?.id) {
+            const { data: prof } = await supabase
+                .from('profiles')
+                .select('id, username, account_type, lifestyle_points, details')
+                .eq('id', authUser.id)
+                .maybeSingle();
+            activeUser = prof || { id: authUser.id, username: authUser.email?.split('@')[0] || 'Member', account_type: 'Regular' };
+        }
+    }
+
+    if (!activeUser?.id || activeUser.account_type === 'Temp/Guest' || activeUser.account_type === 'Temp_Crawl') {
+        return {
+            ok: false,
+            bonusApplied: false,
+            visitPoints: 0,
+            cooldownActive: false,
+            message: 'Sign in with a valid Black Hills Nightlife account to check in and earn Venue Visit rewards.'
+        };
+    }
+
+    const userId = activeUser.id;
+    const lockId = `venue_visit:${userId}`;
+    if (inFlightRewardGuards.has(lockId)) {
+        return {
+            ok: true,
+            bonusApplied: false,
+            visitPoints: 0,
+            cooldownActive: true,
+            remainingMs: VENUE_VISIT_COOLDOWN_MS,
+            remainingText: '4h',
+            message: 'Venue visit is already being processed.'
+        };
+    }
+    inFlightRewardGuards.add(lockId);
+
+    try {
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const localCooldownKey = `bhnl_last_venue_visit_bonus_${userId}`;
+        const venueKey = cleanVenue.toLowerCase();
+
+        // Fetch fresh profile & most recent venue_checkins row in parallel
+        const [{ data: freshProf }, { data: recentCheckin }] = await Promise.all([
+            supabase
+                .from('profiles')
+                .select('id, username, lifestyle_points, details')
+                .eq('id', userId)
+                .maybeSingle(),
+            supabase
+                .from('venue_checkins')
+                .select('venue_name, created_at')
+                .eq('user_id', userId)
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle()
+        ]);
+
+        const prof = freshProf || activeUser;
+        const username = prof.username || activeUser.username || 'Member';
+        const details = { ...(prof.details || {}) };
+
+        // Determine the most recent Venue Visit BONUS timestamp (profile details + localStorage + legacy venue_checkins fallback)
+        const profileBonusMs = details.last_venue_visit_bonus_at
+            ? new Date(details.last_venue_visit_bonus_at).getTime()
+            : 0;
+        const localBonusMs = typeof window !== 'undefined'
+            ? Number(localStorage.getItem(localCooldownKey) || 0)
+            : 0;
+        const checkinMs = recentCheckin?.created_at
+            ? new Date(recentCheckin.created_at).getTime()
+            : 0;
+
+        // If profileBonusMs isn't set yet (pre-update check-in), respect recentCheckin.created_at as well
+        const lastBonusMs = Math.max(
+            Number.isFinite(profileBonusMs) ? profileBonusMs : 0,
+            Number.isFinite(localBonusMs) ? localBonusMs : 0,
+            !profileBonusMs && Number.isFinite(checkinMs) ? checkinMs : 0
+        );
+
+        const elapsedMs = lastBonusMs > 0 ? nowMs - lastBonusMs : Infinity;
+        const cooldownActive = lastBonusMs > 0 && elapsedMs < VENUE_VISIT_COOLDOWN_MS;
+        const remainingMs = cooldownActive ? Math.max(0, VENUE_VISIT_COOLDOWN_MS - elapsedMs) : 0;
+        const remainingText = formatCooldownRemaining(remainingMs);
+
+        // Check whether we already posted "{Username} visited {VenueName}!" for this specific venue within 4 hours
+        const visitPostsMap = { ...(details.venue_visit_posts || {}) };
+        const lastSameVenuePostMs = visitPostsMap[venueKey]
+            ? new Date(visitPostsMap[venueKey]).getTime()
+            : (recentCheckin && String(recentCheckin.venue_name || '').trim().toLowerCase() === venueKey ? checkinMs : 0);
+        const alreadyPostedThisVenueRecently =
+            Number.isFinite(lastSameVenuePostMs) &&
+            lastSameVenuePostMs > 0 &&
+            (nowMs - lastSameVenuePostMs) < VENUE_VISIT_COOLDOWN_MS;
+
+        let visitPoints = 0;
+        let bonusApplied = false;
+        let isFirstDiscovery = false;
+        let newTotalLp = Number(prof.lifestyle_points || 0);
+        let leveledUp = false;
+        let nextLevel = getUserLevelInfo(prof).level;
+        let autoPosted = false;
+
+        if (!cooldownActive) {
+            // Eligible for Venue Visit L$ Bonus!
+            let creditedByRpc = false;
+            const { data: linkData, error: linkErr } = await supabase.rpc('link_venue', {
+                p_user_id: userId,
+                p_username: username,
+                p_venue_name: cleanVenue
+            });
+
+            if (!linkErr && Number(linkData) > 0) {
+                visitPoints = Number(linkData);
+                isFirstDiscovery = visitPoints >= 44;
+                creditedByRpc = true;
+            } else {
+                // Fallback so 4-hour Venue Visit bonuses always credit reliably even if link_venue RPC rejects/differs
+                const visitedVenues = Array.isArray(details.visited_venues) ? details.visited_venues : [];
+                isFirstDiscovery = !visitedVenues.includes(venueKey);
+                visitPoints = isFirstDiscovery ? 44 : 22;
+            }
+
+            bonusApplied = true;
+
+            // Read latest lifestyle_points after RPC so we never clobber balances
+            const { data: postRpcProf } = await supabase
+                .from('profiles')
+                .select('id, lifestyle_points, details')
+                .eq('id', userId)
+                .maybeSingle();
+
+            const baseProf = postRpcProf || prof;
+            const visitedSet = new Set(Array.isArray(baseProf.details?.visited_venues) ? baseProf.details.visited_venues : []);
+            visitedSet.add(venueKey);
+
+            const nextDetailsBase = {
+                ...(baseProf.details || details),
+                last_venue_visit_bonus_at: nowIso,
+                last_venue_visited: cleanVenue,
+                last_venue_visited_at: nowIso,
+                visited_venues: Array.from(visitedSet),
+                venue_visit_posts: {
+                    ...(baseProf.details?.venue_visit_posts || visitPostsMap),
+                    [venueKey]: nowIso
+                }
+            };
+
+            const xpBaselineProf = creditedByRpc
+                ? {
+                    ...baseProf,
+                    lifestyle_points: Math.max(0, Number(baseProf.lifestyle_points || 0) - visitPoints)
+                }
+                : baseProf;
+
+            const xpRes = applyXpProgressToDetails(xpBaselineProf, visitPoints, nextDetailsBase);
+            leveledUp = xpRes.leveledUp;
+            nextLevel = xpRes.nextLevel;
+            newTotalLp = creditedByRpc
+                ? Number(baseProf.lifestyle_points || 0)
+                : Number(baseProf.lifestyle_points || 0) + visitPoints;
+
+            await supabase
+                .from('profiles')
+                .update({
+                    lifestyle_points: newTotalLp,
+                    details: xpRes.details
+                })
+                .eq('id', userId);
+
+            if (typeof window !== 'undefined') {
+                localStorage.setItem(localCooldownKey, String(nowMs));
+            }
+
+            // Log check-in for Live Counter
+            await supabase
+                .from('venue_checkins')
+                .insert([{ user_id: userId, venue_name: cleanVenue }])
+                .then(() => {})
+                .catch(() => {});
+
+            // Auto-post to User's Status & Public Feed: "{Username} visited {VenueName}!"
+            if (!alreadyPostedThisVenueRecently) {
+                const { error: postErr } = await supabase
+                    .from('posts')
+                    .insert([{
+                        author_id: userId,
+                        content: `${username} visited ${cleanVenue}!`
+                    }]);
+                if (!postErr) autoPosted = true;
+            }
+
+            // In-app notification (+ Level Up if triggered)
+            if (!skipNotification) {
+                const notifs = [{
+                    user_id: userId,
+                    title: isFirstDiscovery ? `🎉 New Venue Discovery! (+${visitPoints} L$)` : `📍 Venue Visit! (+${visitPoints} L$)`,
+                    content: `You visited ${cleanVenue} and earned +${visitPoints} L$! Your visit was shared to the Public Feed.`
+                }];
+                if (leveledUp) {
+                    notifs.push({
+                        user_id: userId,
+                        title: `⭐ Level Up! Lvl ${nextLevel}`,
+                        content: `You reached Lvl ${nextLevel} (${xpRes.nextLifetimeXp.toLocaleString()} total L$ XP)!`
+                    });
+                }
+                await supabase.from('notifications').insert(notifs).then(() => {}).catch(() => {});
+            }
+
+            if (!skipToast && typeof window !== 'undefined') {
+                window.dispatchEvent(
+                    new CustomEvent('bhnl-reward-earned', {
+                        detail: {
+                            title: isFirstDiscovery ? `New Discovery: ${cleanVenue}` : `Venue Visit: ${cleanVenue}`,
+                            points: `${visitPoints} L$`
+                        }
+                    })
+                );
+            }
+        } else {
+            // Within 4-hour Venue Visit bonus cooldown — do NOT grant another Venue Visit bonus!
+            // If visiting a different venue via Flyer or Map (not duplicate same-venue within 4h), still share their visit status once
+            if (!alreadyPostedThisVenueRecently && source !== 'receipt') {
+                const { error: postErr } = await supabase
+                    .from('posts')
+                    .insert([{
+                        author_id: userId,
+                        content: `${username} visited ${cleanVenue}!`
+                    }]);
+                if (!postErr) {
+                    autoPosted = true;
+                    const updatedDetails = {
+                        ...details,
+                        last_venue_visited: cleanVenue,
+                        last_venue_visited_at: nowIso,
+                        venue_visit_posts: {
+                            ...visitPostsMap,
+                            [venueKey]: nowIso
+                        }
+                    };
+                    await supabase.from('profiles').update({ details: updatedDetails }).eq('id', userId).then(() => {}).catch(() => {});
+                }
+            }
+        }
+
+        return {
+            ok: true,
+            venueName: cleanVenue,
+            username,
+            source,
+            bonusApplied,
+            visitPoints,
+            isFirstDiscovery,
+            cooldownActive,
+            remainingMs,
+            remainingText,
+            newTotalLp,
+            leveledUp,
+            nextLevel,
+            autoPosted,
+            statusPostText: `${username} visited ${cleanVenue}!`
+        };
+    } finally {
+        inFlightRewardGuards.delete(lockId);
+    }
+}
+
 /**
  * Redeems a single-use Black Hills Nightlife Receipt Hub QR code.
  * Workflow:
@@ -1232,7 +1541,8 @@ export function parseBHNLQrPayload(rawText) {
  *  2. Atomically claims the receipt (via reward_receipts table/RPC, with automatic
  *     fallback to system_config.page_visibility.reward_receipts if SQL migration hasn't run yet).
  *  3. Deposits 4 L$ per $1 spent (pre-tax subtotal) immediately into L$ & RPG XP.
- *  4. Logs a Venue Visit (venue_checkins + venue visit L$ bonus).
+ *  4. Applies Venue Visit bonus & auto-post ONLY if the user has not already received a
+ *     Venue Visit bonus within the last 4 hours (shared across Flyer, Receipt & Map).
  *  5. Sends an in-app notification (which also triggers the Email notification copy).
  */
 export async function redeemReceiptCode(supabase, currentUser, rawCodeInput) {
@@ -1425,33 +1735,22 @@ export async function redeemReceiptCode(supabase, currentUser, rawCodeInput) {
         return { ok: false, reason: 'not_found', message: 'Receipt code could not be verified.' };
     }
 
-    // Step 3: Calculate Bill L$ Points ($1 spent = 4 L$) + Log Venue Visit & Visit Points
+    // Step 3: Calculate Bill L$ Points ($1 spent = 4 L$) + Venue Visit (strictly once per 4 hours across Flyer/Receipt/Map)
     const subtotalUsd = Math.max(0, Number(claimedReceipt.bill_total_usd || 0));
     const billPoints = Math.max(0, Number(claimedReceipt.points_awarded || Math.round(subtotalUsd * 4)));
     const venueName = claimedReceipt.venue_name || 'Participating Venue';
 
-    let visitPoints = 22;
-    let visitPointsAlreadyCreditedByRpc = false;
-
-    const { data: linkData, error: linkErr } = await supabase.rpc('link_venue', {
-        p_user_id: verifiedProfile.id,
-        p_username: verifiedProfile.username || 'Member',
-        p_venue_name: venueName
+    const visitResult = await recordVenueVisit(supabase, verifiedProfile, venueName, {
+        source: 'receipt',
+        skipNotification: true,
+        skipToast: true
     });
 
-    if (!linkErr && Number(linkData) > 0) {
-        visitPoints = Number(linkData);
-        visitPointsAlreadyCreditedByRpc = true;
-    }
+    const visitPoints = visitResult?.bonusApplied ? Number(visitResult.visitPoints || 0) : 0;
+    const visitCooldownActive = Boolean(visitResult?.cooldownActive);
+    const visitCooldownText = visitResult?.remainingText || '';
 
-    // Log Venue Visit in venue_checkins
-    await supabase
-        .from('venue_checkins')
-        .insert([{ user_id: verifiedProfile.id, venue_name: venueName }])
-        .then(() => {})
-        .catch(() => {});
-
-    // Step 4: Credit L$ & advance RPG Level XP atomically
+    // Step 4: Credit Bill L$ Points & advance RPG Level XP (visitPoints already credited by recordVenueVisit when eligible)
     const { data: latestProf } = await supabase
         .from('profiles')
         .select('id, lifestyle_points, details')
@@ -1460,17 +1759,11 @@ export async function redeemReceiptCode(supabase, currentUser, rawCodeInput) {
 
     const baseProf = latestProf || verifiedProfile;
     const totalEarned = billPoints + visitPoints;
-    const lpToAddNow = visitPointsAlreadyCreditedByRpc ? billPoints : totalEarned;
-    const newTotalLp = Number(baseProf.lifestyle_points || 0) + lpToAddNow;
+    const newTotalLp = Number(baseProf.lifestyle_points || 0) + billPoints;
 
-    // For XP calculation, ensure baseline reflects pre-visit LP if link_venue already incremented it
-    const xpBaselineProf = visitPointsAlreadyCreditedByRpc
-        ? {
-            ...baseProf,
-            lifestyle_points: Math.max(0, Number(baseProf.lifestyle_points || 0) - visitPoints)
-        }
-        : baseProf;
-    const xpProgress = applyXpProgressToDetails(xpBaselineProf, totalEarned, baseProf.details);
+    const xpProgress = applyXpProgressToDetails(baseProf, billPoints, baseProf.details);
+    const leveledUp = Boolean(xpProgress.leveledUp || visitResult?.leveledUp);
+    const nextLevel = Math.max(xpProgress.nextLevel, visitResult?.nextLevel || 1);
 
     await supabase
         .from('profiles')
@@ -1482,18 +1775,23 @@ export async function redeemReceiptCode(supabase, currentUser, rawCodeInput) {
 
     // Step 5: Send In-App Notification (also triggers Email Notification via Supabase Resend trigger)
     const billFormatted = subtotalUsd.toFixed(2);
+    const visitSummary = visitPoints > 0
+        ? ` + +${visitPoints} L$ venue visit bonus`
+        : visitCooldownActive
+            ? ` (Venue Visit bonus on 4-hour cooldown — next in ${visitCooldownText})`
+            : '';
     const notifsToInsert = [
         {
             user_id: verifiedProfile.id,
             title: `🧾 Receipt Rewards Applied! (+${totalEarned} L$)`,
-            content: `Your receipt from ${venueName} ($${billFormatted} subtotal) was applied! Earned +${billPoints} L$ receipt points + +${visitPoints} L$ venue visit bonus = +${totalEarned} L$ total deposited to your BHNL account.`
+            content: `Your receipt from ${venueName} ($${billFormatted} subtotal) was applied! Earned +${billPoints} L$ receipt points${visitSummary} = +${totalEarned} L$ total deposited to your BHNL account.`
         }
     ];
-    if (xpProgress.leveledUp) {
+    if (leveledUp) {
         notifsToInsert.push({
             user_id: verifiedProfile.id,
-            title: `⭐ Level Up! Lvl ${xpProgress.nextLevel}`,
-            content: `You reached Lvl ${xpProgress.nextLevel} (${xpProgress.nextLifetimeXp.toLocaleString()} total L$ XP)!`
+            title: `⭐ Level Up! Lvl ${nextLevel}`,
+            content: `You reached Lvl ${nextLevel} (${xpProgress.nextLifetimeXp.toLocaleString()} total L$ XP)!`
         });
     }
 
@@ -1507,7 +1805,7 @@ export async function redeemReceiptCode(supabase, currentUser, rawCodeInput) {
         window.dispatchEvent(
             new CustomEvent('bhnl-reward-earned', {
                 detail: {
-                    title: `Receipt + Visit: ${venueName}`,
+                    title: visitPoints > 0 ? `Receipt + Visit: ${venueName}` : `Receipt Applied: ${venueName}`,
                     points: `${totalEarned} L$`
                 }
             })
@@ -1521,10 +1819,13 @@ export async function redeemReceiptCode(supabase, currentUser, rawCodeInput) {
         subtotalUsd,
         billPoints,
         visitPoints,
+        visitCooldownActive,
+        visitCooldownText,
+        autoPosted: Boolean(visitResult?.autoPosted),
         totalEarned,
         newTotalLp,
-        leveledUp: xpProgress.leveledUp,
-        nextLevel: xpProgress.nextLevel
+        leveledUp,
+        nextLevel
     };
 }
 

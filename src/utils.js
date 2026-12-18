@@ -1179,52 +1179,89 @@ export function parseBHNLQrPayload(rawText) {
     const cleaned = String(rawText || '').trim();
     if (!cleaned) return { type: 'unknown', raw: '' };
 
-    // 1. Direct receipt scheme or bare BHNL receipt code (e.g. BHNL-8F2K-9Q1M)
+    // 1. Direct schemes or bare BHNL receipt code (e.g. BHNL-8F2K-9Q1M)
     if (/^bhnl-receipt:/i.test(cleaned)) {
         const code = cleaned.replace(/^bhnl-receipt:/i, '').trim().toUpperCase();
         return { type: 'receipt', code, raw: cleaned };
+    }
+    if (/^bhnl-(visit|checkin|venue):/i.test(cleaned)) {
+        const venueName = decodeURIComponent(cleaned.replace(/^bhnl-(visit|checkin|venue):/i, '').trim());
+        return { type: 'venue', venueName, source: 'flyer', raw: cleaned };
     }
     if (/^BHNL-[A-Z0-9]{4,}(-[A-Z0-9]{4,})?$/i.test(cleaned)) {
         return { type: 'receipt', code: cleaned.toUpperCase(), raw: cleaned };
     }
 
-    // 2. URL parsing (https://blackhillsnightlife.com/?receipt=... | ?connect=... | ?join=... | ?checkin=... | ?venue=...)
+    // 2. Robust URL & Query Parameter parsing (supports https://, http://, bare domain, relative /?, and #/? hash params)
+    const extractFromParams = (params) => {
+        if (!params) return null;
+        // Case-insensitive lookup map
+        const map = {};
+        for (const [k, v] of params.entries()) {
+            const lk = String(k || '').trim().toLowerCase();
+            if (lk && v != null && String(v).trim() !== '' && !(lk in map)) {
+                map[lk] = String(v).trim();
+            }
+        }
+
+        const receipt = map.receipt || map.receipt_code;
+        if (receipt) {
+            return { type: 'receipt', code: receipt.toUpperCase(), raw: cleaned };
+        }
+        const connect = map.connect;
+        if (connect) {
+            return { type: 'connect', userId: connect, raw: cleaned };
+        }
+        const join = map.join;
+        if (join) {
+            return { type: 'ksocial', sessionId: join, raw: cleaned };
+        }
+        const checkin = map.visit || map.checkin || map.check_in || map.venue || map.venue_name;
+        if (checkin) {
+            return {
+                type: 'venue',
+                venueName: checkin,
+                source: (map.source || 'flyer').toLowerCase(),
+                raw: cleaned
+            };
+        }
+        const eventId = map.event;
+        if (eventId) {
+            return { type: 'event', eventId, raw: cleaned };
+        }
+        return null;
+    };
+
     try {
-        const normalizedUrl = /^https?:\/\//i.test(cleaned)
-            ? cleaned
-            : cleaned.startsWith('/') || cleaned.startsWith('?')
-                ? `https://blackhillsnightlife.com/${cleaned.replace(/^\/+/, '')}`
-                : null;
+        let normalizedUrl = null;
+        if (/^https?:\/\//i.test(cleaned)) {
+            normalizedUrl = cleaned;
+        } else if (cleaned.startsWith('/') || cleaned.startsWith('?')) {
+            normalizedUrl = `https://blackhillsnightlife.com/${cleaned.replace(/^\/+/, '')}`;
+        } else if (cleaned.includes('?') || /^[\w.-]+\.[a-z]{2,}/i.test(cleaned)) {
+            normalizedUrl = `https://${cleaned}`;
+        }
+
         if (normalizedUrl) {
             const u = new URL(normalizedUrl);
-            const receipt = u.searchParams.get('receipt') || u.searchParams.get('receipt_code');
-            if (receipt) {
-                return { type: 'receipt', code: receipt.trim().toUpperCase(), raw: cleaned };
-            }
-            const connect = u.searchParams.get('connect');
-            if (connect) {
-                return { type: 'connect', userId: connect.trim(), raw: cleaned };
-            }
-            const join = u.searchParams.get('join');
-            if (join) {
-                return { type: 'ksocial', sessionId: join.trim(), raw: cleaned };
-            }
-            const checkin = u.searchParams.get('visit') || u.searchParams.get('checkin') || u.searchParams.get('venue');
-            if (checkin) {
-                return {
-                    type: 'venue',
-                    venueName: checkin.trim(),
-                    source: (u.searchParams.get('source') || 'flyer').trim().toLowerCase(),
-                    raw: cleaned
-                };
-            }
-            const eventId = u.searchParams.get('event');
-            if (eventId) {
-                return { type: 'event', eventId: eventId.trim(), raw: cleaned };
+            const fromSearch = extractFromParams(u.searchParams);
+            if (fromSearch) return fromSearch;
+
+            if (u.hash && u.hash.includes('?')) {
+                const hashQuery = u.hash.slice(u.hash.indexOf('?') + 1);
+                const fromHash = extractFromParams(new URLSearchParams(hashQuery));
+                if (fromHash) return fromHash;
             }
         }
     } catch {
-        // Not a URL — fall through
+        // Fallback: parse raw query substring directly if URL constructor failed
+        const qIdx = cleaned.indexOf('?');
+        if (qIdx !== -1) {
+            try {
+                const fromRawQuery = extractFromParams(new URLSearchParams(cleaned.slice(qIdx + 1)));
+                if (fromRawQuery) return fromRawQuery;
+            } catch {}
+        }
     }
 
     return { type: 'unknown', raw: cleaned };

@@ -811,6 +811,7 @@ export default function Map({ currentUser, onViewEntity }) {
           gift={activeGift}
           distance={activeGiftDistance}
           isProcessing={claiming}
+          isAdmin={currentUser?.account_type === 'Admin'}
           onClaim={handleClaimGift}
           onClose={() => setActiveGift(null)}
       />

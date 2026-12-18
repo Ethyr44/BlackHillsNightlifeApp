@@ -305,34 +305,36 @@ export default function Profile({ session }) {
           />
         </div>
 
-        {/* Inventory CTA */}
-        <button
-          onClick={() => setShowInventory(true)}
-          style={{
-            width: '100%',
-            background: 'rgba(16,185,129,0.08)',
-            backdropFilter: 'blur(16px)',
-            border: '1px solid rgba(16,185,129,0.3)',
-            borderRadius: 16,
-            padding: '14px 20px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 10,
-            cursor: 'pointer',
-            transition: 'all 0.2s',
-            color: '#34d399',
-            fontWeight: 700,
-            fontSize: 12,
-            letterSpacing: '0.1em',
-            textTransform: 'uppercase',
-            boxShadow: '0 0 20px rgba(16,185,129,0.12)',
-          }}
-          onMouseEnter={e => { e.currentTarget.style.background = 'rgba(16,185,129,0.15)'; e.currentTarget.style.borderColor = 'rgba(16,185,129,0.6)' }}
-          onMouseLeave={e => { e.currentTarget.style.background = 'rgba(16,185,129,0.08)'; e.currentTarget.style.borderColor = 'rgba(16,185,129,0.3)' }}
-        >
-          <span style={{ fontSize: 18 }}>🎒</span> Open Inventory & Wallet
-        </button>
+        {/* Inventory CTA (Admin Only until Vault Economy launches) */}
+        {profile.account_type === 'Admin' && (
+          <button
+            onClick={() => setShowInventory(true)}
+            style={{
+              width: '100%',
+              background: 'rgba(16,185,129,0.08)',
+              backdropFilter: 'blur(16px)',
+              border: '1px solid rgba(16,185,129,0.3)',
+              borderRadius: 16,
+              padding: '14px 20px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 10,
+              cursor: 'pointer',
+              transition: 'all 0.2s',
+              color: '#34d399',
+              fontWeight: 700,
+              fontSize: 12,
+              letterSpacing: '0.1em',
+              textTransform: 'uppercase',
+              boxShadow: '0 0 20px rgba(16,185,129,0.12)',
+            }}
+            onMouseEnter={e => { e.currentTarget.style.background = 'rgba(16,185,129,0.15)'; e.currentTarget.style.borderColor = 'rgba(16,185,129,0.6)' }}
+            onMouseLeave={e => { e.currentTarget.style.background = 'rgba(16,185,129,0.08)'; e.currentTarget.style.borderColor = 'rgba(16,185,129,0.3)' }}
+          >
+            <span style={{ fontSize: 18 }}>🎒</span> Open Inventory &amp; Wallet (Admin)
+          </button>
+        )}
 
         {isEditingTheme && (
           <ThemeEditorModal session={session} profile={profile} onClose={() => setIsEditingTheme(false)} onUpdate={setProfile} />
@@ -621,8 +623,8 @@ export default function Profile({ session }) {
         </div>
       )}
 
-      {/* ── INVENTORY & WALLET MODAL ── */}
-      {showInventory && (
+      {/* ── INVENTORY & WALLET MODAL (Admin Only) ── */}
+      {showInventory && profile.account_type === 'Admin' && (
         <div
           onClick={() => setShowInventory(false)}
           className="animate-fade-in"

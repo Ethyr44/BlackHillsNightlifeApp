@@ -2,15 +2,52 @@ import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
 import { getBlackHillsDate } from './utils'
 
+const TICKER_CACHE_KEY = 'bhnl_ticker_cache_v1'
+const TICKER_COLORS_CACHE_KEY = 'bhnl_ticker_colors_v1'
+const TICKER_CACHE_TTL_MS = 10 * 60 * 1000 // 10 minutes
+
 export default function Ticker() {
-  const [messages, setMessages] = useState([])
-  const [bgColor, setBgColor] = useState('rgba(79,140,255,0.08)')
-  const [textColor, setTextColor] = useState('rgba(180,210,255,0.85)')
+  const [messages, setMessages] = useState(() => {
+    try {
+      const raw = sessionStorage.getItem(TICKER_CACHE_KEY)
+      if (!raw) return []
+      const parsed = JSON.parse(raw)
+      if (parsed && Array.isArray(parsed.messages)) return parsed.messages
+    } catch {}
+    return []
+  })
+  const [bgColor, setBgColor] = useState(() => {
+    try {
+      const raw = sessionStorage.getItem(TICKER_COLORS_CACHE_KEY)
+      if (raw) return JSON.parse(raw).bgColor || 'rgba(79,140,255,0.08)'
+    } catch {}
+    return 'rgba(79,140,255,0.08)'
+  })
+  const [textColor, setTextColor] = useState(() => {
+    try {
+      const raw = sessionStorage.getItem(TICKER_COLORS_CACHE_KEY)
+      if (raw) return JSON.parse(raw).textColor || 'rgba(180,210,255,0.85)'
+    } catch {}
+    return 'rgba(180,210,255,0.85)'
+  })
 
   useEffect(() => {
-    // Initial fetch on mount
-    fetchTickerData()
-    fetchColors()
+    // Check if cached ticker is still fresh; defer network fetch slightly so main content paints first
+    let shouldFetchNow = true
+    try {
+      const raw = sessionStorage.getItem(TICKER_CACHE_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (parsed?.ts && Date.now() - parsed.ts < TICKER_CACHE_TTL_MS && parsed.messages?.length > 0) {
+          shouldFetchNow = false
+        }
+      }
+    } catch {}
+
+    const bootTimer = setTimeout(() => {
+      if (shouldFetchNow) fetchTickerData()
+      fetchColors()
+    }, shouldFetchNow ? 120 : 1500)
     
     // Listen for manual updates from the Admin Panel
     const sub = supabase.channel('ticker-updates')
@@ -24,6 +61,7 @@ export default function Ticker() {
 
     // Cleanup both the subscription and the interval when the component unmounts
     return () => {
+      clearTimeout(bootTimer)
       supabase.removeChannel(sub)
       clearInterval(weatherInterval)
     }
@@ -113,23 +151,33 @@ export default function Ticker() {
     })
     if (typeStrings.length > 0) autoString += `  ·  ${typeStrings.join('  ·  ')}`
 
-    setMessages([autoString, ...manualMsgs])
+    const nextMessages = [autoString, ...manualMsgs]
+    setMessages(nextMessages)
+    try {
+      sessionStorage.setItem(TICKER_CACHE_KEY, JSON.stringify({ ts: Date.now(), messages: nextMessages }))
+    } catch {}
   }
 
   const fetchColors = async () => {
     const { data } = await supabase.from('app_config').select('*').in('config_key', ['ticker_bg_color', 'ticker_text_color'])
     if (data) {
+      let nextBg = bgColor
+      let nextText = textColor
       data.forEach(c => {
-        if (c.config_key === 'ticker_bg_color') setBgColor(c.config_value)
-        if (c.config_key === 'ticker_text_color') setTextColor(c.config_value)
+        if (c.config_key === 'ticker_bg_color') { nextBg = c.config_value; setBgColor(c.config_value) }
+        if (c.config_key === 'ticker_text_color') { nextText = c.config_value; setTextColor(c.config_value) }
       })
+      try {
+        sessionStorage.setItem(TICKER_COLORS_CACHE_KEY, JSON.stringify({ bgColor: nextBg, textColor: nextText }))
+      } catch {}
     }
   }
 
   if (messages.length === 0) return null
 
   const tickerText = messages.join('   ·   ')
-  const scrollSpeed = Math.max(tickerText.length * 0.20, 13.3)
+  // Increased scroll rate by 30% (duration divided by 1.3)
+  const scrollSpeed = Number((Math.max(tickerText.length * 0.20, 13.3) / 1.3).toFixed(2))
 
   return (
     <div

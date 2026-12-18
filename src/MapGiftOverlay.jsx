@@ -1,12 +1,14 @@
-export default function MapGiftOverlay({ gift, distance, isProcessing, onClaim, onClose }) {
+export default function MapGiftOverlay({ gift, distance, isProcessing, isAdmin = false, onClaim, onClose }) {
     if (!gift) return null;
 
-    const gemEntries = gift.reward_gems ? Object.entries(gift.reward_gems) : []
-    const gemSummary = gemEntries.length > 0
-        ? gemEntries.map(([gem, qty]) => `${qty}x ${gem}`).join(' + ')
-        : gift.gem_type
-            ? `${gift.gem_qty || 1}x ${gift.gem_type}`
-            : null
+    const gemEntries = isAdmin && gift.reward_gems ? Object.entries(gift.reward_gems) : []
+    const gemSummary = isAdmin
+        ? (gemEntries.length > 0
+            ? gemEntries.map(([gem, qty]) => `${qty}x ${gem}`).join(' + ')
+            : gift.gem_type
+                ? `${gift.gem_qty || 1}x ${gift.gem_type}`
+                : null)
+        : null
 
     return (
         <div

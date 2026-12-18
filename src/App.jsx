@@ -9,7 +9,7 @@ import { GlobalToast } from './GlobalToast'
 import GlobalHeader from './GlobalHeader'
 import BottomNav from './BottomNav'
 import BackgroundManager from './BackgroundManager'
-import { awardLifestylePoints, getTodayBlackHillsKey, getBlackHillsDayStartUtcIso } from './utils'
+import { awardLifestylePoints, getTodayBlackHillsKey, getBlackHillsDayStartUtcIso, redeemReceiptCode } from './utils'
 import LegalAgreementGate, { hasUserAcceptedCurrentLegal } from './LegalAgreements'
 
 // 🟢 NEW: Direct Code Splitting for the flattened navigation & overlays
@@ -89,7 +89,7 @@ function MainApp() {
   const [testOnboardingType, setTestOnboardingType] = useState(null)
   const pageTouchStartRef = useRef(null)
 
-  // Capture incoming "Share to BHNL" payload immediately so it persists across auth/lazy loads
+  // Capture incoming "Share to BHNL" and Receipt QR payloads immediately so they persist across auth/lazy loads
   useEffect(() => {
       const sTitle = searchParams.get('share_title')
       const sText = searchParams.get('share_text')
@@ -101,6 +101,10 @@ function MainApp() {
               url: sUrl || ''
           }))
       }
+      const receiptCode = searchParams.get('receipt') || searchParams.get('receipt_code')
+      if (receiptCode) {
+          sessionStorage.setItem('bhnl_pending_receipt', receiptCode.trim().toUpperCase())
+      }
   }, [searchParams])
 
   // Apply Dark Mode (default) or Light Mode on mount
@@ -109,14 +113,24 @@ function MainApp() {
       document.documentElement.setAttribute('data-theme', savedTheme)
   }, [])
 
-  // 1. You can default this to an empty object now
-  const [systemConfig, setSystemConfig] = useState({})
+  // Hydrate systemConfig instantly from sessionStorage while fetching fresh config in background
+  const [systemConfig, setSystemConfig] = useState(() => {
+      try {
+          const cached = sessionStorage.getItem('bhnl_sys_config_v1')
+          return cached ? JSON.parse(cached) : {}
+      } catch {
+          return {}
+      }
+  })
 
   useEffect(() => {
       async function fetchConfig() {
           const { data } = await supabase.from('system_config').select('page_visibility').maybeSingle()
           if (data && data.page_visibility) {
               setSystemConfig(data.page_visibility)
+              try {
+                  sessionStorage.setItem('bhnl_sys_config_v1', JSON.stringify(data.page_visibility))
+              } catch {}
           }
       }
       fetchConfig()
@@ -126,6 +140,9 @@ function MainApp() {
           .on('postgres', { event: 'UPDATE', schema: 'public', table: 'system_config' }, (payload) => {
               if (payload.new && payload.new.page_visibility) {
                   setSystemConfig(payload.new.page_visibility)
+                  try {
+                      sessionStorage.setItem('bhnl_sys_config_v1', JSON.stringify(payload.new.page_visibility))
+                  } catch {}
               }
           }).subscribe()
 
@@ -163,78 +180,125 @@ function MainApp() {
   const sessionUserId = session?.user?.id || null;
 
   const fetchUser = async (uid = sessionUserId) => {
-    if (uid) {
-      const nowIso = new Date().toISOString();
-      const { data } = await supabase.from('profiles').select('*').eq('id', uid).maybeSingle();
-      if (data) {
-        if (data.details?.theme_mode && !localStorage.getItem('bhnl_theme_mode')) {
-          localStorage.setItem('bhnl_theme_mode', data.details.theme_mode);
-          document.documentElement.setAttribute('data-theme', data.details.theme_mode);
-          window.dispatchEvent(new CustomEvent('bhnl-theme-change', { detail: data.details.theme_mode }));
-        }
-        setCurrentUser({ ...data, last_active: nowIso });
-        supabase.from('profiles').update({ last_active: nowIso }).eq('id', uid).then(() => {});
+    if (!uid) return;
+    const nowIso = new Date().toISOString();
+    const profileCacheKey = `bhnl_profile_cache_${uid}`;
 
-        // Award +50 L$ per daily login (strictly once per Black Hills calendar day)
-        if ((data.onboarding_complete || data.onboarding_completed) && data.account_type !== 'Temp/Guest') {
-            const todayKey = getTodayBlackHillsKey()
-            const rewardRes = await awardLifestylePoints(supabase, uid, 50, {
-                title: 'Daily Login Bonus!',
-                guardKey: `daily_login_${todayKey}`
-            })
-            if (rewardRes?.updatedDetails) {
-                setCurrentUser(prev => prev ? {
-                    ...prev,
-                    lifestyle_points: rewardRes.newTotal ?? prev.lifestyle_points,
-                    details: rewardRes.updatedDetails
-                } : prev)
-            }
-
-            // Ensure user receives an in-app notification once per day confirming daily GeoGifts have respawned
-            const geoGiftLocalKey = `bhnl_geogift_notified_${uid}_${todayKey}`
-            if (!localStorage.getItem(geoGiftLocalKey)) {
-                localStorage.setItem(geoGiftLocalKey, 'checking')
-                const dayStartIso = getBlackHillsDayStartUtcIso()
-                const [{ data: existingGeoNotif }, { count: activeGeoCount }] = await Promise.all([
-                    supabase
-                        .from('notifications')
-                        .select('id')
-                        .eq('user_id', uid)
-                        .eq('title', '🎁 Daily GeoGifts Respawned!')
-                        .gte('created_at', dayStartIso)
-                        .limit(1),
-                    supabase
-                        .from('geo_gifts')
-                        .select('*', { count: 'exact', head: true })
-                        .gte('expires_at', new Date().toISOString())
-                ])
-
-                if (!existingGeoNotif || existingGeoNotif.length === 0) {
-                    if ((activeGeoCount || 0) > 0) {
-                        await supabase.from('notifications').insert([{
-                            user_id: uid,
-                            title: '🎁 Daily GeoGifts Respawned!',
-                            content: `${activeGeoCount} fresh GeoGifts have successfully respawned near Black Hills venues for today! Tap to open the Map and claim them.`
-                        }])
-                        localStorage.setItem(geoGiftLocalKey, '1')
-                    } else {
-                        // Gifts haven't respawned yet today; allow Map respawn to trigger the notification
-                        localStorage.removeItem(geoGiftLocalKey)
-                    }
-                } else {
-                    localStorage.setItem(geoGiftLocalKey, '1')
-                }
-            }
-        }
-        
-        if (joinSessionId && !isGuestMode) {
-            localStorage.setItem('bhnl_joined_session', joinSessionId)
-            setSearchParams({ tab: 'KSocial' }, { replace: true })
+    // Instant stale-while-revalidate hydration so returning users bypass the spinner on reload
+    try {
+      const cachedRaw = sessionStorage.getItem(profileCacheKey);
+      if (cachedRaw) {
+        const cachedProf = JSON.parse(cachedRaw);
+        if (cachedProf?.id === uid) {
+          setCurrentUser(prev => prev || cachedProf);
+          setLoading(false);
         }
       }
+    } catch {}
+
+    const { data } = await supabase.from('profiles').select('*').eq('id', uid).maybeSingle();
+    if (data) {
+      if (data.details?.theme_mode && !localStorage.getItem('bhnl_theme_mode')) {
+        localStorage.setItem('bhnl_theme_mode', data.details.theme_mode);
+        document.documentElement.setAttribute('data-theme', data.details.theme_mode);
+        window.dispatchEvent(new CustomEvent('bhnl-theme-change', { detail: data.details.theme_mode }));
+      }
+      const hydratedUser = { ...data, last_active: nowIso };
+      setCurrentUser(hydratedUser);
+      setLoading(false);
+
+      try {
+        sessionStorage.setItem(profileCacheKey, JSON.stringify(hydratedUser));
+      } catch {}
+
+      if (joinSessionId && !isGuestMode) {
+        localStorage.setItem('bhnl_joined_session', joinSessionId)
+        setSearchParams({ tab: 'KSocial' }, { replace: true })
+      }
+
+      // Run non-blocking background startup tasks AFTER the UI is already interactive
+      supabase.from('profiles').update({ last_active: nowIso }).eq('id', uid).then(() => {});
+
+      if ((data.onboarding_complete || data.onboarding_completed) && data.account_type !== 'Temp/Guest') {
+        const todayKey = getTodayBlackHillsKey()
+
+        // 1. Daily login bonus (+50 L$, strictly once per Black Hills calendar day)
+        awardLifestylePoints(supabase, uid, 50, {
+          title: 'Daily Login Bonus!',
+          guardKey: `daily_login_${todayKey}`
+        }).then(rewardRes => {
+          if (rewardRes?.updatedDetails) {
+            setCurrentUser(prev => {
+              if (!prev) return prev
+              const next = {
+                ...prev,
+                lifestyle_points: rewardRes.newTotal ?? prev.lifestyle_points,
+                details: rewardRes.updatedDetails
+              }
+              try { sessionStorage.setItem(profileCacheKey, JSON.stringify(next)) } catch {}
+              return next
+            })
+          }
+        }).catch(() => {})
+
+        // 2. Daily GeoGifts respawn notification check (background)
+        const geoGiftLocalKey = `bhnl_geogift_notified_${uid}_${todayKey}`
+        if (!localStorage.getItem(geoGiftLocalKey)) {
+          localStorage.setItem(geoGiftLocalKey, 'checking')
+          const dayStartIso = getBlackHillsDayStartUtcIso()
+          Promise.all([
+            supabase
+              .from('notifications')
+              .select('id')
+              .eq('user_id', uid)
+              .eq('title', '🎁 Daily GeoGifts Respawned!')
+              .gte('created_at', dayStartIso)
+              .limit(1),
+            supabase
+              .from('geo_gifts')
+              .select('*', { count: 'exact', head: true })
+              .gte('expires_at', new Date().toISOString())
+          ]).then(async ([{ data: existingGeoNotif }, { count: activeGeoCount }]) => {
+            if (!existingGeoNotif || existingGeoNotif.length === 0) {
+              if ((activeGeoCount || 0) > 0) {
+                await supabase.from('notifications').insert([{
+                  user_id: uid,
+                  title: '🎁 Daily GeoGifts Respawned!',
+                  content: `${activeGeoCount} fresh GeoGifts have successfully respawned near Black Hills venues for today! Tap to open the Map and claim them.`
+                }])
+                localStorage.setItem(geoGiftLocalKey, '1')
+              } else {
+                localStorage.removeItem(geoGiftLocalKey)
+              }
+            } else {
+              localStorage.setItem(geoGiftLocalKey, '1')
+            }
+          }).catch(() => {
+            localStorage.removeItem(geoGiftLocalKey)
+          })
+        }
+      }
+    } else {
       setLoading(false);
     }
   };
+
+  // Prefetch the most frequently visited route chunks during browser idle time for instant tab transitions
+  useEffect(() => {
+    if (!sessionUserId) return
+    const prefetchCoreTabs = () => {
+      import('./Home').catch(() => {})
+      import('./MainFeed').catch(() => {})
+      import('./Profile').catch(() => {})
+      import('./EventsFeed').catch(() => {})
+    }
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      const id = window.requestIdleCallback(prefetchCoreTabs, { timeout: 2500 })
+      return () => window.cancelIdleCallback(id)
+    }
+    const timer = setTimeout(prefetchCoreTabs, 1200)
+    return () => clearTimeout(timer)
+  }, [sessionUserId])
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -291,6 +355,41 @@ function MainApp() {
 
     return () => supabase.removeChannel(notifSubscription)
   }, [currentUser])
+
+  const processedReceiptRef = useRef(null)
+
+  useEffect(() => {
+    const handleIncomingReceiptUrl = async () => {
+      if (!currentUser?.id) return
+      const receiptParam =
+        searchParams.get('receipt') ||
+        searchParams.get('receipt_code') ||
+        sessionStorage.getItem('bhnl_pending_receipt')
+      if (!receiptParam) return
+      const normalized = receiptParam.trim().toUpperCase()
+      if (!normalized || processedReceiptRef.current === normalized) return
+      processedReceiptRef.current = normalized
+      sessionStorage.removeItem('bhnl_pending_receipt')
+
+      // Remove receipt param from URL cleanly so refreshing won't re-trigger
+      if (searchParams.get('receipt') || searchParams.get('receipt_code')) {
+        setSearchParams({ tab: activeTab === 'Home' ? 'Profile' : activeTab }, { replace: true })
+      }
+
+      const res = await redeemReceiptCode(supabase, currentUser, normalized)
+      if (res.ok) {
+        if (typeof res.newTotalLp === 'number') {
+          setCurrentUser(prev => prev ? { ...prev, lifestyle_points: res.newTotalLp } : prev)
+        }
+        setNotificationToast(`🧾 Receipt applied from ${res.venueName}! +${res.totalEarned} L$ deposited.`)
+        setTimeout(() => setNotificationToast(null), 6500)
+      } else {
+        setNotificationToast(`⚠️ ${res.message || 'Receipt could not be redeemed.'}`)
+        setTimeout(() => setNotificationToast(null), 6000)
+      }
+    }
+    handleIncomingReceiptUrl()
+  }, [currentUser?.id, searchParams])
 
   useEffect(() => {
     const handleVibeScan = async () => {
@@ -528,11 +627,13 @@ function MainApp() {
   const ALL_TABS = ['Profile', 'Feed', 'Venues', 'Songbook', 'KSocial', 'Map', 'Leagues', 'Shop', 'Settings']
 
   // 🟢 UPDATED: Unlocks all tabs to be displayed on the Nav Bar simultaneously
+  // Shop is hidden for non-Admin users while the Vault Economy is under construction
   const getAvailableTabs = () => {
-      let tabs = ['Home', 'Profile', 'Feed', 'Journal', 'Groups', 'Map', 'Venues', 'Events', 'Community', 'Songbook', 'Sports', 'KSocial', 'Leagues', 'Shop']
+      let tabs = ['Home', 'Profile', 'Feed', 'Journal', 'Groups', 'Map', 'Venues', 'Events', 'Community', 'Songbook', 'Sports', 'KSocial', 'Leagues']
 
       if (effectiveUser?.account_type === 'Admin') {
           tabs.unshift('Admin Dashboard')
+          tabs.push('Shop')
       }
 
       if (effectiveUser?.account_type !== 'Admin') {
@@ -796,7 +897,20 @@ function MainApp() {
 
       {showVibeCode && (
         <Suspense fallback={null}>
-          <VibeCode session={session} onClose={() => setShowVibeCode(false)} />
+          <VibeCode
+            session={session}
+            currentUser={effectiveUser}
+            onClose={() => setShowVibeCode(false)}
+            onViewEntity={onViewEntity}
+            onOpenEntity={(entity) => {
+              setViewingEntity(entity)
+              setSearchParams({ tab: activeTab, view: 'profile' })
+            }}
+            onNavigateTab={changeTab}
+            onProfileUpdate={(patch) => {
+              setCurrentUser(prev => prev ? { ...prev, ...patch } : prev)
+            }}
+          />
         </Suspense>
       )}
       {showSplash && <SplashScreen username={currentUser?.username} phase={showSplash} onComplete={() => setShowSplash(false)} />}

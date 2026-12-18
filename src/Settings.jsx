@@ -78,6 +78,11 @@ export default function Settings({ currentUser, setCurrentUser }) {
   const [saveStatus, setSaveStatus] = useState(null) // null | 'saving' | 'success' | 'error'
   const [viewingLegalDocId, setViewingLegalDocId] = useState(null)
   const [locationEnabled, setLocationEnabled] = useState(() => localStorage.getItem('bhnl_location_enabled') === 'true')
+  const [cameraEnabled, setCameraEnabled] = useState(() => {
+    const saved = localStorage.getItem('bhnl_camera_enabled')
+    if (saved !== null) return saved === 'true'
+    return currentUser?.details?.camera_enabled === true
+  })
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => localStorage.getItem('bhnl_notifications_enabled') === 'true')
   const [emailNotificationsEnabled, setEmailNotificationsEnabled] = useState(() => {
     if (typeof currentUser?.email_notifications === 'boolean') return currentUser.email_notifications
@@ -140,6 +145,7 @@ export default function Settings({ currentUser, setCurrentUser }) {
       const { error } = await supabase.rpc('delete_user')
       if (error) throw error
       localStorage.removeItem('bhnl_location_enabled')
+      localStorage.removeItem('bhnl_camera_enabled')
       localStorage.removeItem('bhnl_notifications_enabled')
       await supabase.auth.signOut()
       window.location.href = '/'
@@ -168,6 +174,44 @@ export default function Settings({ currentUser, setCurrentUser }) {
         setLocationEnabled(false)
         localStorage.setItem('bhnl_location_enabled', 'false')
       })
+    }
+  }
+
+  const handleCameraToggle = async () => {
+    if (!cameraEnabled) {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        return alert('Camera access is not supported on this browser or requires a secure (HTTPS) connection.')
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false
+        })
+        // Immediately stop the test stream so the camera hardware indicator turns off right away
+        stream.getTracks().forEach(t => t.stop())
+
+        setCameraEnabled(true)
+        localStorage.setItem('bhnl_camera_enabled', 'true')
+        localStorage.setItem('bhnl_camera_prompted', 'true')
+
+        if (currentUser?.id) {
+          const { data: freshProf } = await supabase.from('profiles').select('details').eq('id', currentUser.id).maybeSingle()
+          const updatedDetails = { ...(freshProf?.details || currentUser?.details || {}), camera_enabled: true }
+          await supabase.from('profiles').update({ details: updatedDetails }).eq('id', currentUser.id)
+          if (setCurrentUser) setCurrentUser({ ...currentUser, details: updatedDetails })
+        }
+      } catch (err) {
+        alert('Camera permission denied or unavailable. Please allow Camera access in your browser or device settings to use the In-App QR Scanner.')
+      }
+    } else {
+      setCameraEnabled(false)
+      localStorage.setItem('bhnl_camera_enabled', 'false')
+      if (currentUser?.id) {
+        const { data: freshProf } = await supabase.from('profiles').select('details').eq('id', currentUser.id).maybeSingle()
+        const updatedDetails = { ...(freshProf?.details || currentUser?.details || {}), camera_enabled: false }
+        await supabase.from('profiles').update({ details: updatedDetails }).eq('id', currentUser.id)
+        if (setCurrentUser) setCurrentUser({ ...currentUser, details: updatedDetails })
+      }
     }
   }
 
@@ -404,6 +448,13 @@ export default function Settings({ currentUser, setCurrentUser }) {
           onChange={handleLocationToggle}
           label="Location Services"
           description="Show your position on the map and enable nearby venue discovery."
+        />
+        <Toggle
+          id="camera-access"
+          checked={cameraEnabled}
+          onChange={handleCameraToggle}
+          label="Camera Access (QR Scanner)"
+          description="Allow local-only camera scanning for friend VibeCodes, venue/event check-ins, and BHNL Receipt Hub rewards."
         />
         <Toggle
           id="notifications"

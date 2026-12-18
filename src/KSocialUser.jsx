@@ -639,7 +639,7 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
                         </span>
                     </button>
 
-                    {!isGuest && (
+                    {!isGuest && currentUser?.account_type === 'Admin' && (
                         <button
                             onClick={() => setActiveView('Items')}
                             className="bg-[#090812] border border-gray-800 hover:border-purple-500/50 p-6 rounded-3xl flex flex-col items-center justify-center gap-2 transition-all group col-span-1"
@@ -647,7 +647,7 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
                             <span className="text-4xl group-hover:scale-110 transition-transform">🎒</span>
                             <span className="text-white font-bold tracking-wide mt-2">Items</span>
                             <span className="text-[9px] text-purple-400 bg-purple-900/20 px-2 py-0.5 rounded uppercase tracking-widest font-bold">
-                                Inventory
+                                Admin Inventory
                             </span>
                         </button>
                     )}
@@ -655,7 +655,7 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
                     <button
                         onClick={onExit}
                         className={`bg-red-900/10 border border-red-900/30 hover:bg-red-900/40 p-6 rounded-3xl flex flex-col items-center justify-center gap-2 transition-all group ${
-                            isGuest ? 'col-span-2' : 'col-span-1'
+                            isGuest || currentUser?.account_type !== 'Admin' ? 'col-span-2' : 'col-span-1'
                         }`}
                     >
                         <span className="text-4xl group-hover:scale-110 transition-transform">🚪</span>
@@ -672,7 +672,7 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
                             Join Black Hills Nightlife!
                         </button>
                         <p className="text-center text-[10px] text-gray-500 uppercase font-bold tracking-widest mt-3">
-                            Save your setlists, unlock items, and track scores permanently.
+                            Save your setlists, earn L$, and track scores permanently.
                         </p>
                     </div>
                 )}
@@ -834,7 +834,7 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
         )
     }
 
-    if (activeView === 'Items') {
+    if (activeView === 'Items' && currentUser?.account_type === 'Admin') {
         const pObj = liveProfile || currentUser || {}
         const gems = pObj.inv_gems || {}
         const items = pObj.inv_items || pObj.inventory || {}

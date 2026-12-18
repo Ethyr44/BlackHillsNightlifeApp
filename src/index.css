@@ -1,7 +1,6 @@
-/* 1. Import Fonts FIRST */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+/* 1. Fonts are preconnected and loaded directly in index.html to avoid render-blocking CSS @import waterfalls */
 
-/* 2. Then import Tailwind */
+/* 2. Import Tailwind */
 @import "tailwindcss";
 
 /* 3. Design Tokens */

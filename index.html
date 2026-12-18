@@ -9,10 +9,18 @@
         style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
         font-src 'self' https://fonts.gstatic.com data:;
         img-src 'self' data: blob: https://maps.gstatic.com https://*.googleapis.com https://api.dicebear.com https://api.qrserver.com https://*.supabase.co https:;
+        media-src 'self' blob: mediastream:;
         connect-src 'self' data: wss://*.supabase.co https://*.supabase.co https://api.open-meteo.com https://api.microlink.io https://maps.googleapis.com https://*.googleapis.com ws://localhost:* wss://localhost:* wss://*.ngrok-free.dev https://*.ngrok-free.dev;
         worker-src 'self' blob:;
         child-src 'self' blob:;
     ">
+
+    <!-- Preconnect critical origins early to cut cold-start TLS/DNS latency -->
+    <link rel="preconnect" href="https://usnzfxunnjabdliewggw.supabase.co" crossorigin>
+    <link rel="dns-prefetch" href="https://usnzfxunnjabdliewggw.supabase.co">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@400;500;700&family=Inter:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
     
     <link rel="icon" href="/pwa-192x192.png">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />

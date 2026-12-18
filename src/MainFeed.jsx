@@ -10,12 +10,25 @@ import {
   parseReactionRecord
 } from './utils'
 
+const FEED_CACHE_KEY = 'bhnl_mainfeed_cache_v1'
+
 export default function MainFeed({ currentUser, onViewEntity }) {
-  const [feed, setFeed] = useState([])
-  const [loading, setLoading] = useState(true)
+  const [feed, setFeed] = useState(() => {
+    try {
+      const raw = sessionStorage.getItem(FEED_CACHE_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed?.items) && Date.now() - (parsed.ts || 0) < 5 * 60 * 1000) {
+          return parsed.items
+        }
+      }
+    } catch {}
+    return []
+  })
+  const [loading, setLoading] = useState(() => feed.length === 0)
   const [page, setPage] = useState(1)
   const [hasMore, setHasMore] = useState(true)
-  const ITEMS_PER_PAGE = 50
+  const ITEMS_PER_PAGE = 20
 
   const [newPostContent, setNewPostContent] = useState('')
   const [selectedImage, setSelectedImage] = useState(null)
@@ -105,13 +118,15 @@ export default function MainFeed({ currentUser, onViewEntity }) {
   }
 
   const fetchLivingFeed = async (reset = false) => {
-    if (page === 1 || reset) setLoading(true)
+    if ((page === 1 || reset) && feed.length === 0) setLoading(true)
     const cur = reset ? 1 : page
     const from = (cur - 1) * ITEMS_PER_PAGE
 
     const [{ data: rawPosts }, { data: rawEvents }] = await Promise.all([
       supabase.from('posts').select('*').order('created_at', { ascending: false }).range(from, from + ITEMS_PER_PAGE - 1),
-      supabase.from('events').select('*').eq('status', 'approved').limit(30).order('id', { ascending: false }),
+      cur === 1
+        ? supabase.from('events').select('*').eq('status', 'approved').limit(20).order('id', { ascending: false })
+        : Promise.resolve({ data: [] }),
     ])
 
     const postIds = (rawPosts || []).map(p => p.id).filter(Boolean)
@@ -173,9 +188,15 @@ export default function MainFeed({ currentUser, onViewEntity }) {
 
     const combined = [...formattedPosts, ...formattedEvents].sort((a, b) => b.timestamp - a.timestamp)
     setFeed(prev => {
-      const arr = reset ? combined : [...prev, ...combined]
+      const arr = (reset || cur === 1) ? combined : [...prev, ...combined]
       const seen = new Set()
-      return arr.filter(i => seen.has(i.id) ? false : seen.add(i.id))
+      const deduped = arr.filter(i => seen.has(i.id) ? false : seen.add(i.id))
+      if (cur === 1) {
+        try {
+          sessionStorage.setItem(FEED_CACHE_KEY, JSON.stringify({ ts: Date.now(), items: deduped.slice(0, 30) }))
+        } catch {}
+      }
+      return deduped
     })
     setHasMore(formattedPosts.length === ITEMS_PER_PAGE)
     setLoading(false)

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
 import { toast } from './GlobalToast'
-import { syncBaselineXpOnProfile } from './utils'
+import { syncBaselineXpOnProfile, getUserLevelInfo } from './utils'
 
 const THEME_CONFIG = {
   pink:   { glow: 'rgba(245,85,122,0.25)',  accent: '#f5557a', border: 'rgba(245,85,122,0.35)',  label: 'text-[#f5557a]' },
@@ -46,7 +46,17 @@ export default function Shop({ currentUser }) {
   const [loading, setLoading] = useState(true)
   const [purchasingId, setPurchasingId] = useState(null)
 
-  useEffect(() => { fetchShopItems() }, [])
+  const isAdmin = currentUser?.account_type === 'Admin'
+  const balLp    = currentUser?.lifestyle_points || 0
+  const balIron  = currentUser?.cur_iron || 0
+  const balWood  = currentUser?.cur_wood || 0
+  const balStone = currentUser?.cur_stone || 0
+  const { level: userLevel, lifetimeXp, nextLevelXp } = getUserLevelInfo(currentUser)
+
+  useEffect(() => {
+    if (isAdmin) fetchShopItems()
+    else setLoading(false)
+  }, [isAdmin])
 
   const fetchShopItems = async () => {
     setLoading(true)
@@ -55,10 +65,35 @@ export default function Shop({ currentUser }) {
     setLoading(false)
   }
 
-  const balLp    = currentUser?.lifestyle_points || 0
-  const balIron  = currentUser?.cur_iron || 0
-  const balWood  = currentUser?.cur_wood || 0
-  const balStone = currentUser?.cur_stone || 0
+  if (!isAdmin) {
+    return (
+      <div className="max-w-xl mx-auto px-4 pt-10 pb-32 animate-[fadeIn_0.3s_ease-out]">
+        <div
+          className="text-center p-8 rounded-3xl border"
+          style={{
+            background: 'rgba(255,255,255,0.03)',
+            borderColor: 'rgba(79,140,255,0.22)',
+            backdropFilter: 'blur(16px)',
+          }}
+        >
+          <div className="text-5xl mb-4">🏛️</div>
+          <h2 className="font-['Plus_Jakarta_Sans'] font-extrabold text-3xl text-white tracking-tight mb-2">
+            Rewards Vault Coming Soon
+          </h2>
+          <p className="text-xs text-white/60 leading-relaxed max-w-sm mx-auto mb-6">
+            Keep stacking your Lifestyle Points (L$) through daily logins, venue visits, KSocial sessions, and Receipt Hub scans — your balance and RPG level are saved safely as we prepare the full rewards rollout!
+          </p>
+          <div className="flex justify-center gap-3">
+            <BalancePill label="Your L$ Balance" value={`${balLp.toLocaleString()} L$`} color="#4f8cff" />
+            <BalancePill label="RPG Level" value={`Lvl ${userLevel}`} color="#f5c542" />
+          </div>
+          <p className="text-[10px] text-white/40 uppercase tracking-widest mt-4">
+            {lifetimeXp.toLocaleString()} / {nextLevelXp.toLocaleString()} Lifetime L$ XP
+          </p>
+        </div>
+      </div>
+    )
+  }
 
   const checkAffordability = (item) => {
     const hasLp    = item.cost_lp    > 0 && balLp    >= item.cost_lp
@@ -72,7 +107,7 @@ export default function Shop({ currentUser }) {
     if (item.payment_logic === 'AND') {
       return (!item.cost_lp || hasLp) && (!requiresMats || hasAllMats)
     }
-    return hasLp || hasAllMats || item.cost_usd > 0
+    return hasLp || hasAllMats
   }
 
   const handlePurchase = async (item) => {
@@ -100,7 +135,7 @@ export default function Shop({ currentUser }) {
           The Vault
         </h2>
         <p className="text-xs font-semibold uppercase tracking-widest" style={{ color: 'rgba(255,255,255,0.4)' }}>
-          Trade your resources for real-world rewards
+          Admin Preview • Virtual L$ Rewards Vault
         </p>
       </div>
 
@@ -185,7 +220,7 @@ export default function Shop({ currentUser }) {
                     {item.cost_lp > 0 && (
                       <PriceBadge value={item.cost_lp} unit="LP" canAfford={balLp >= item.cost_lp} />
                     )}
-                    {item.payment_logic === 'OR' && item.cost_lp > 0 && (item.cost_iron > 0 || item.cost_usd > 0) && (
+                    {item.payment_logic === 'OR' && item.cost_lp > 0 && item.cost_iron > 0 && (
                       <span className="text-[8px] text-white/25 font-bold">OR</span>
                     )}
                     {item.cost_iron > 0 && (
@@ -196,14 +231,6 @@ export default function Shop({ currentUser }) {
                     )}
                     {item.cost_stone > 0 && (
                       <PriceBadge value={item.cost_stone} unit="ST" canAfford={balStone >= item.cost_stone} />
-                    )}
-                    {item.payment_logic === 'OR' && item.cost_usd > 0 && (item.cost_lp > 0 || item.cost_iron > 0) && (
-                      <span className="text-[8px] text-white/25 font-bold">OR</span>
-                    )}
-                    {item.cost_usd > 0 && (
-                      <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-400">
-                        ${item.cost_usd}
-                      </span>
                     )}
                   </div>
 

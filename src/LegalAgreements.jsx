@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { supabase } from './supabaseClient'
 
-export const CURRENT_LEGAL_VERSION = '2026.1'
+export const CURRENT_LEGAL_VERSION = '2026.2'
 
 export const LEGAL_DOCUMENTS = [
     {
@@ -38,11 +38,11 @@ export const LEGAL_DOCUMENTS = [
         icon: '🔒',
         title: 'Privacy Policy & Data Protection',
         shortTitle: 'Privacy Policy',
-        updated: 'Effective Date: Current Release (v2026.1)',
+        updated: 'Effective Date: Current Release (v2026.2)',
         sections: [
             {
                 heading: '1. Information We Collect',
-                body: 'We collect account information you provide (email address, Stage Name/username, optional real name, profile picture, bio, music preferences, and setlists), social content you post (status updates, comments, journals, event submissions), and optional device permissions you explicitly enable (GPS location and push/email notification preferences).'
+                body: 'We collect account information you provide (email address, Stage Name/username, optional real name, profile picture, bio, music preferences, and setlists), social content you post (status updates, comments, journals, event submissions), and optional device permissions you explicitly enable (GPS location, camera access for the in-app QR code scanner, and push/email notification preferences).'
             },
             {
                 heading: '2. Location Data & 24-Hour Visibility Controls',
@@ -141,6 +141,27 @@ export const LEGAL_DOCUMENTS = [
                 body: 'Black Hills Nightlife does not sell or serve alcohol. If you choose to consume alcohol at a venue and are of legal drinking age (21+ in South Dakota), please do so responsibly and always use a designated driver, taxi, or rideshare.'
             }
         ]
+    },
+    {
+        id: 'camera',
+        icon: '📷',
+        title: 'Camera Permissions, QR Scanner & Receipt Rewards Policy',
+        shortTitle: 'Camera & Scanner',
+        updated: 'Effective Date: Current Release (v2026.2)',
+        sections: [
+            {
+                heading: '1. Opt-In Camera Access & Local-Only Scanning',
+                body: 'Camera access in Black Hills Nightlife is strictly optional and is used solely for the In-App QR Code Scanner (scanning friend VibeCodes, checking into venues and events, joining KSocial stages, and redeeming official BHNL Receipt Hub codes). Camera video frames are analyzed locally in real time on your device to decode QR codes; Black Hills Nightlife NEVER records, saves, or uploads scanner video feeds to any server.'
+            },
+            {
+                heading: '2. Managing & Revoking Camera Permissions',
+                body: 'You will be prompted to grant Camera permission when launching the In-App QR Scanner for the first time. You may enable, disable, or review your Camera permission preference at any time in Settings → Permissions → Camera Access, or through your device or browser privacy settings.'
+            },
+            {
+                heading: '3. BHNL Receipt Hub QR Redemption & Single-Use Rules',
+                body: 'Official QR receipt codes generated through Black Hills Nightlife Receipt Hub award virtual Lifestyle Points (4 L$ per $1 of eligible pre-tax, pre-fee subtotal) and log a Venue Visit to a single valid, authenticated BHNL account. Every receipt code is strictly single-use: once redeemed, it is permanently invalidated and will not award additional points if scanned again. Fraudulent, altered, duplicated, or unauthorized receipt codes may result in point reversal or account suspension.'
+            }
+        ]
     }
 ]
 
@@ -160,8 +181,14 @@ export const REQUIRED_CONSENT_ITEMS = [
     {
         key: 'privacy_policy',
         title: 'Privacy Policy & Data Protection',
-        text: 'I have read and agree to the Privacy Policy, including how my account profile, notifications, and optional location services are processed.',
+        text: 'I have read and agree to the Privacy Policy, including how my account profile, notifications, camera scanner preferences, and optional location services are processed.',
         docId: 'privacy'
+    },
+    {
+        key: 'camera_and_scanner',
+        title: 'Camera Permissions, QR Scanner & Receipt Rewards',
+        text: 'I understand that Camera access is optional for the In-App QR Scanner (processed locally without recording) and that BHNL Receipt QR codes are strictly single-use.',
+        docId: 'camera'
     },
     {
         key: 'location_and_safety_waiver',
@@ -199,6 +226,7 @@ export function buildLegalAcceptancePayload() {
             age_verified: true,
             terms_and_community: true,
             privacy_policy: true,
+            camera_and_scanner: true,
             location_and_safety_waiver: true,
             virtual_currency_disclaimer: true
         }
@@ -390,6 +418,7 @@ export default function LegalAgreementGate({ currentUser, onAccepted }) {
         age_verified: false,
         terms_and_community: false,
         privacy_policy: false,
+        camera_and_scanner: false,
         location_and_safety_waiver: false,
         virtual_currency_disclaimer: false
     })
@@ -516,7 +545,7 @@ export default function LegalAgreementGate({ currentUser, onAccepted }) {
                             ? 'Recording Agreement...'
                             : allChecked
                             ? 'Accept All & Enter Black Hills Nightlife'
-                            : 'Check All 5 Boxes Above to Continue'}
+                            : `Check All ${REQUIRED_CONSENT_ITEMS.length} Boxes Above to Continue`}
                     </button>
 
                     <div className="flex items-center justify-between text-[10px] text-gray-500 px-1">

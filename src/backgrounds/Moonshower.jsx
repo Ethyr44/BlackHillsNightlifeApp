@@ -1,10 +1,28 @@
-import { memo } from 'react'
+import { memo, useEffect, useState } from 'react'
 
-const STARS = generateStars(180)
+// Trimmed from 180 to 84 stars to cut GPU compositing layers in half on mobile while keeping the night sky rich
+const STARS = generateStars(84)
 
 const Moonshower = memo(function Moonshower() {
+  const [isPaused, setIsPaused] = useState(false)
+
+  useEffect(() => {
+    const onVis = () => setIsPaused(document.hidden)
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [])
+
   return (
-    <div className="fixed inset-0 pointer-events-none overflow-hidden" style={{ zIndex: -1, contain: 'strict' }}>
+    <div
+      className={`fixed inset-0 pointer-events-none overflow-hidden ${isPaused ? 'moonshower-paused' : ''}`}
+      style={{ zIndex: -1, contain: 'strict' }}
+    >
+      <style>{`
+        .moonshower-paused * { animation-play-state: paused !important; }
+        @media (prefers-reduced-motion: reduce) {
+          .moonshower-anim { animation: none !important; }
+        }
+      `}</style>
       {/* Base gradient — rich midnight-to-deep-navy */}
       <div
         className="absolute inset-0"
@@ -13,16 +31,15 @@ const Moonshower = memo(function Moonshower() {
         }}
       />
 
-      {/* Ambient top glow — warm blue */}
+      {/* Ambient top glow — warm blue (radial gradient without expensive full-screen GPU blur) */}
       <div
         className="absolute"
         style={{
           top: '-10%',
-          left: '20%',
-          right: '20%',
-          height: '55%',
-          background: 'radial-gradient(ellipse at 50% 0%, rgba(79,140,255,0.13) 0%, transparent 70%)',
-          filter: 'blur(24px)',
+          left: '15%',
+          right: '15%',
+          height: '58%',
+          background: 'radial-gradient(ellipse at 50% 0%, rgba(79,140,255,0.14) 0%, rgba(79,140,255,0.04) 45%, transparent 72%)',
         }}
       />
 
@@ -32,10 +49,9 @@ const Moonshower = memo(function Moonshower() {
         style={{
           top: '0%',
           right: '-10%',
-          width: '50%',
-          height: '60%',
-          background: 'radial-gradient(ellipse at 100% 0%, rgba(34,212,200,0.07) 0%, transparent 65%)',
-          filter: 'blur(32px)',
+          width: '55%',
+          height: '62%',
+          background: 'radial-gradient(ellipse at 100% 0%, rgba(34,212,200,0.08) 0%, rgba(34,212,200,0.02) 45%, transparent 68%)',
         }}
       />
 
@@ -102,10 +118,11 @@ const StarField = memo(function StarField() {
   return (
     <div className="absolute inset-0">
       {STARS.map((star, i) => {
-        const shouldTwinkle = star.size > 1.2
+        const shouldTwinkle = star.size > 1.35
         return (
           <div
             key={i}
+            className={shouldTwinkle ? 'moonshower-anim' : undefined}
             style={{
               position: 'absolute',
               left: `${star.x}%`,
@@ -116,7 +133,7 @@ const StarField = memo(function StarField() {
               background: star.color,
               opacity: star.opacity,
               '--star-base-opacity': star.opacity,
-              boxShadow: star.size > 1.5 ? `0 0 ${star.size * 2}px ${star.color}` : 'none',
+              boxShadow: star.size > 1.65 ? `0 0 ${star.size * 2}px ${star.color}` : 'none',
               animation: shouldTwinkle ? `twinkle-star ${star.duration}s ease-in-out ${star.delay}s infinite` : 'none',
             }}
           />
@@ -154,6 +171,7 @@ const ShootingStars = memo(function ShootingStars() {
       {meteors.map((m, i) => (
         <div
           key={i}
+          className="moonshower-anim"
           style={{
             position: 'absolute',
             top: m.top,

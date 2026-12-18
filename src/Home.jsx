@@ -72,6 +72,8 @@ export default function Home({ changeTab, currentUser }) {
         <img
           src="/pwa-512x512.png"
           alt="BHNL"
+          decoding="async"
+          fetchPriority="high"
           className="w-48 h-48 mx-auto mb-4 rounded-3xl object-cover shadow-[0_8px_32px_rgba(79,140,255,0.18)] border border-white/[0.08]"
         />
         <p className="text-sm text-white/50 font-medium mb-1" style={{ fontFamily: 'Inter, sans-serif' }}>
@@ -141,7 +143,7 @@ export default function Home({ changeTab, currentUser }) {
               >
                 <div className="pt-2 grid grid-cols-2 gap-2">
                   {menu.items.map(item => {
-                    if (!isAdmin && item.tab === 'Admin Dashboard') return null
+                    if (!isAdmin && (item.tab === 'Admin Dashboard' || item.tab === 'Shop')) return null
                     return (
                       <button
                         key={item.tab}

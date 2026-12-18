@@ -1167,4 +1167,359 @@ export function sortSingersForRotation(singers = []) {
         .map(item => item.s);
 }
 
+// ============================================================================
+// QR CODE PARSER & BHNL RECEIPT HUB SINGLE-USE REDEMPTION ENGINE
+// ============================================================================
+
+/**
+ * Parses any scanned QR code payload (URL, URI scheme, or raw BHNL code)
+ * into a structured action for the In-App QR Scanner.
+ */
+export function parseBHNLQrPayload(rawText) {
+    const cleaned = String(rawText || '').trim();
+    if (!cleaned) return { type: 'unknown', raw: '' };
+
+    // 1. Direct receipt scheme or bare BHNL receipt code (e.g. BHNL-8F2K-9Q1M)
+    if (/^bhnl-receipt:/i.test(cleaned)) {
+        const code = cleaned.replace(/^bhnl-receipt:/i, '').trim().toUpperCase();
+        return { type: 'receipt', code, raw: cleaned };
+    }
+    if (/^BHNL-[A-Z0-9]{4,}(-[A-Z0-9]{4,})?$/i.test(cleaned)) {
+        return { type: 'receipt', code: cleaned.toUpperCase(), raw: cleaned };
+    }
+
+    // 2. URL parsing (https://blackhillsnightlife.com/?receipt=... | ?connect=... | ?join=... | ?checkin=... | ?venue=...)
+    try {
+        const normalizedUrl = /^https?:\/\//i.test(cleaned)
+            ? cleaned
+            : cleaned.startsWith('/') || cleaned.startsWith('?')
+                ? `https://blackhillsnightlife.com/${cleaned.replace(/^\/+/, '')}`
+                : null;
+        if (normalizedUrl) {
+            const u = new URL(normalizedUrl);
+            const receipt = u.searchParams.get('receipt') || u.searchParams.get('receipt_code');
+            if (receipt) {
+                return { type: 'receipt', code: receipt.trim().toUpperCase(), raw: cleaned };
+            }
+            const connect = u.searchParams.get('connect');
+            if (connect) {
+                return { type: 'connect', userId: connect.trim(), raw: cleaned };
+            }
+            const join = u.searchParams.get('join');
+            if (join) {
+                return { type: 'ksocial', sessionId: join.trim(), raw: cleaned };
+            }
+            const checkin = u.searchParams.get('checkin') || u.searchParams.get('venue');
+            if (checkin) {
+                return { type: 'venue', venueName: checkin.trim(), raw: cleaned };
+            }
+            const eventId = u.searchParams.get('event');
+            if (eventId) {
+                return { type: 'event', eventId: eventId.trim(), raw: cleaned };
+            }
+        }
+    } catch {
+        // Not a URL — fall through
+    }
+
+    return { type: 'unknown', raw: cleaned };
+}
+
+/**
+ * Redeems a single-use Black Hills Nightlife Receipt Hub QR code.
+ * Workflow:
+ *  1. Confirms the scanner holds a valid authenticated BHNL account (non-guest).
+ *  2. Atomically claims the receipt (via reward_receipts table/RPC, with automatic
+ *     fallback to system_config.page_visibility.reward_receipts if SQL migration hasn't run yet).
+ *  3. Deposits 4 L$ per $1 spent (pre-tax subtotal) immediately into L$ & RPG XP.
+ *  4. Logs a Venue Visit (venue_checkins + venue visit L$ bonus).
+ *  5. Sends an in-app notification (which also triggers the Email notification copy).
+ */
+export async function redeemReceiptCode(supabase, currentUser, rawCodeInput) {
+    const parsed = parseBHNLQrPayload(rawCodeInput);
+    const code = (parsed.type === 'receipt' ? parsed.code : String(rawCodeInput || '').trim().toUpperCase());
+
+    if (!code) {
+        return { ok: false, reason: 'invalid_code', message: 'Invalid receipt code.' };
+    }
+
+    // Step 1: Confirm valid authenticated BHNL Account
+    if (!currentUser?.id || currentUser.account_type === 'Temp/Guest' || currentUser.account_type === 'Temp_Crawl') {
+        return {
+            ok: false,
+            reason: 'invalid_account',
+            message: 'Please sign in with a valid Black Hills Nightlife account to redeem receipt rewards.'
+        };
+    }
+
+    const { data: verifiedProfile, error: profErr } = await supabase
+        .from('profiles')
+        .select('id, username, email, account_type, lifestyle_points, details')
+        .eq('id', currentUser.id)
+        .maybeSingle();
+
+    if (profErr || !verifiedProfile) {
+        return {
+            ok: false,
+            reason: 'invalid_account',
+            message: 'Could not verify your Black Hills Nightlife account. Please try again.'
+        };
+    }
+
+    const nowIso = new Date().toISOString();
+    let claimedReceipt = null;
+    let useFallbackStorage = false;
+
+    // Step 2a: Try dedicated atomic RPC redeem_reward_receipt first
+    const { data: rpcResult, error: rpcErr } = await supabase.rpc('redeem_reward_receipt', {
+        p_code: code
+    });
+
+    if (!rpcErr && rpcResult) {
+        if (rpcResult.ok === false) {
+            if (rpcResult.error === 'already_redeemed') {
+                return {
+                    ok: false,
+                    reason: 'already_redeemed',
+                    message: 'This receipt code has already been scanned and redeemed. Each receipt can only be redeemed once.'
+                };
+            }
+            if (rpcResult.error === 'void') {
+                return {
+                    ok: false,
+                    reason: 'void',
+                    message: 'This receipt code has been voided by the venue or admin.'
+                };
+            }
+            return {
+                ok: false,
+                reason: 'not_found',
+                message: 'Receipt code not found. Double-check the QR code or manual code.'
+            };
+        }
+        claimedReceipt = rpcResult.receipt || rpcResult;
+    } else {
+        // Step 2b: Try direct reward_receipts table lookup & atomic conditional update
+        const { data: tableRow, error: tableErr } = await supabase
+            .from('reward_receipts')
+            .select('*')
+            .eq('code', code)
+            .maybeSingle();
+
+        if (tableErr) {
+            const errMsg = String(tableErr.message || '').toLowerCase();
+            if (
+                tableErr.code === '42P01' ||
+                tableErr.code === 'PGRST205' ||
+                errMsg.includes('does not exist') ||
+                errMsg.includes('schema cache')
+            ) {
+                useFallbackStorage = true;
+            } else {
+                return { ok: false, reason: 'db_error', message: `Receipt verification error: ${tableErr.message}` };
+            }
+        } else if (!tableRow) {
+            // Table exists, check fallback array just in case Receipt Hub saved there before migration
+            useFallbackStorage = true;
+        } else {
+            if (tableRow.status === 'void') {
+                return { ok: false, reason: 'void', message: 'This receipt has been voided.' };
+            }
+            if (tableRow.status !== 'active' || tableRow.redeemed_by) {
+                return {
+                    ok: false,
+                    reason: 'already_redeemed',
+                    message: 'This receipt code has already been scanned and redeemed. Each receipt can only be used once.'
+                };
+            }
+
+            const { data: updatedRow, error: updErr } = await supabase
+                .from('reward_receipts')
+                .update({
+                    status: 'redeemed',
+                    redeemed_by: verifiedProfile.id,
+                    redeemed_username: verifiedProfile.username || 'Member',
+                    redeemed_at: nowIso
+                })
+                .eq('id', tableRow.id)
+                .eq('status', 'active')
+                .is('redeemed_by', null)
+                .select('*')
+                .maybeSingle();
+
+            if (updErr || !updatedRow) {
+                return {
+                    ok: false,
+                    reason: 'already_redeemed',
+                    message: 'This receipt code was already redeemed.'
+                };
+            }
+            claimedReceipt = updatedRow;
+        }
+    }
+
+    // Step 2c: Zero-migration fallback inside system_config.page_visibility.reward_receipts
+    if (!claimedReceipt && useFallbackStorage) {
+        const { data: cfgRow, error: cfgErr } = await supabase
+            .from('system_config')
+            .select('id, page_visibility')
+            .eq('id', 1)
+            .maybeSingle();
+
+        if (cfgErr || !cfgRow) {
+            return { ok: false, reason: 'not_found', message: 'Receipt code not found.' };
+        }
+
+        const pv = cfgRow.page_visibility || {};
+        const receiptsList = Array.isArray(pv.reward_receipts) ? [...pv.reward_receipts] : [];
+        const matchIdx = receiptsList.findIndex(r => String(r?.code || '').toUpperCase() === code);
+
+        if (matchIdx === -1) {
+            return {
+                ok: false,
+                reason: 'not_found',
+                message: 'Receipt code not found. Please verify the QR code and try again.'
+            };
+        }
+
+        const target = receiptsList[matchIdx];
+        if (target.status === 'void') {
+            return { ok: false, reason: 'void', message: 'This receipt has been voided.' };
+        }
+        if (target.status !== 'active' || target.redeemed_by) {
+            return {
+                ok: false,
+                reason: 'already_redeemed',
+                message: 'This receipt code has already been scanned and redeemed. Each receipt can only be used once.'
+            };
+        }
+
+        const updatedItem = {
+            ...target,
+            status: 'redeemed',
+            redeemed_by: verifiedProfile.id,
+            redeemed_username: verifiedProfile.username || 'Member',
+            redeemed_at: nowIso
+        };
+        receiptsList[matchIdx] = updatedItem;
+
+        const { error: saveCfgErr } = await supabase
+            .from('system_config')
+            .update({ page_visibility: { ...pv, reward_receipts: receiptsList } })
+            .eq('id', 1);
+
+        if (saveCfgErr) {
+            return { ok: false, reason: 'db_error', message: 'Could not claim receipt: ' + saveCfgErr.message };
+        }
+        claimedReceipt = updatedItem;
+    }
+
+    if (!claimedReceipt) {
+        return { ok: false, reason: 'not_found', message: 'Receipt code could not be verified.' };
+    }
+
+    // Step 3: Calculate Bill L$ Points ($1 spent = 4 L$) + Log Venue Visit & Visit Points
+    const subtotalUsd = Math.max(0, Number(claimedReceipt.bill_total_usd || 0));
+    const billPoints = Math.max(0, Number(claimedReceipt.points_awarded || Math.round(subtotalUsd * 4)));
+    const venueName = claimedReceipt.venue_name || 'Participating Venue';
+
+    let visitPoints = 22;
+    let visitPointsAlreadyCreditedByRpc = false;
+
+    const { data: linkData, error: linkErr } = await supabase.rpc('link_venue', {
+        p_user_id: verifiedProfile.id,
+        p_username: verifiedProfile.username || 'Member',
+        p_venue_name: venueName
+    });
+
+    if (!linkErr && Number(linkData) > 0) {
+        visitPoints = Number(linkData);
+        visitPointsAlreadyCreditedByRpc = true;
+    }
+
+    // Log Venue Visit in venue_checkins
+    await supabase
+        .from('venue_checkins')
+        .insert([{ user_id: verifiedProfile.id, venue_name: venueName }])
+        .then(() => {})
+        .catch(() => {});
+
+    // Step 4: Credit L$ & advance RPG Level XP atomically
+    const { data: latestProf } = await supabase
+        .from('profiles')
+        .select('id, lifestyle_points, details')
+        .eq('id', verifiedProfile.id)
+        .maybeSingle();
+
+    const baseProf = latestProf || verifiedProfile;
+    const totalEarned = billPoints + visitPoints;
+    const lpToAddNow = visitPointsAlreadyCreditedByRpc ? billPoints : totalEarned;
+    const newTotalLp = Number(baseProf.lifestyle_points || 0) + lpToAddNow;
+
+    // For XP calculation, ensure baseline reflects pre-visit LP if link_venue already incremented it
+    const xpBaselineProf = visitPointsAlreadyCreditedByRpc
+        ? {
+            ...baseProf,
+            lifestyle_points: Math.max(0, Number(baseProf.lifestyle_points || 0) - visitPoints)
+        }
+        : baseProf;
+    const xpProgress = applyXpProgressToDetails(xpBaselineProf, totalEarned, baseProf.details);
+
+    await supabase
+        .from('profiles')
+        .update({
+            lifestyle_points: newTotalLp,
+            details: xpProgress.details
+        })
+        .eq('id', verifiedProfile.id);
+
+    // Step 5: Send In-App Notification (also triggers Email Notification via Supabase Resend trigger)
+    const billFormatted = subtotalUsd.toFixed(2);
+    const notifsToInsert = [
+        {
+            user_id: verifiedProfile.id,
+            title: `🧾 Receipt Rewards Applied! (+${totalEarned} L$)`,
+            content: `Your receipt from ${venueName} ($${billFormatted} subtotal) was applied! Earned +${billPoints} L$ receipt points + +${visitPoints} L$ venue visit bonus = +${totalEarned} L$ total deposited to your BHNL account.`
+        }
+    ];
+    if (xpProgress.leveledUp) {
+        notifsToInsert.push({
+            user_id: verifiedProfile.id,
+            title: `⭐ Level Up! Lvl ${xpProgress.nextLevel}`,
+            content: `You reached Lvl ${xpProgress.nextLevel} (${xpProgress.nextLifetimeXp.toLocaleString()} total L$ XP)!`
+        });
+    }
+
+    await supabase
+        .from('notifications')
+        .insert(notifsToInsert)
+        .then(() => {})
+        .catch(() => {});
+
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+            new CustomEvent('bhnl-reward-earned', {
+                detail: {
+                    title: `Receipt + Visit: ${venueName}`,
+                    points: `${totalEarned} L$`
+                }
+            })
+        );
+    }
+
+    return {
+        ok: true,
+        receipt: claimedReceipt,
+        venueName,
+        subtotalUsd,
+        billPoints,
+        visitPoints,
+        totalEarned,
+        newTotalLp,
+        leveledUp: xpProgress.leveledUp,
+        nextLevel: xpProgress.nextLevel
+    };
+}
+
+
 

@@ -26,11 +26,12 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
   const [saving, setSaving] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
 
-  // Legal Consent Form State (5 mandatory checkboxes)
+  // Legal Consent Form State (6 mandatory checkboxes)
   const [checkedLegalMap, setCheckedLegalMap] = useState({
       age_verified: false,
       terms_and_community: false,
       privacy_policy: false,
+      camera_and_scanner: false,
       location_and_safety_waiver: false,
       virtual_currency_disclaimer: false
   })

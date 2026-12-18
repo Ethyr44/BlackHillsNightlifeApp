@@ -26,9 +26,9 @@ export default function About() {
                 </div>
                 
                 <div>
-                    <h4 className="text-purple-400 font-bold text-xs uppercase tracking-widest flex items-center gap-2"><span className="text-lg">📸</span> What is a VibeCode?</h4>
+                    <h4 className="text-purple-400 font-bold text-xs uppercase tracking-widest flex items-center gap-2"><span className="text-lg">📸</span> What is a VibeCode &amp; In-App QR Scanner?</h4>
                     <p className="text-gray-400 text-sm mt-2 leading-relaxed">
-                        Your VibeCode is your digital passport. If you meet someone at a bar, open your Profile and tap the QR icon at the top. Have them scan it with their phone's native camera to instantly connect on BHNL and earn bonus points.
+                        Your VibeCode is your digital passport. Tap the QR icon at the top of the screen to display your VibeCode for friends to scan, or switch to the built-in In-App QR Scanner to connect with friends, check into venues/events, join KSocial stages, and earn L$ rewards by scanning official BHNL Receipt Hub codes!
                     </p>
                 </div>
 

@@ -1243,8 +1243,22 @@ export async function redeemReceiptCode(supabase, currentUser, rawCodeInput) {
         return { ok: false, reason: 'invalid_code', message: 'Invalid receipt code.' };
     }
 
-    // Step 1: Confirm valid authenticated BHNL Account
-    if (!currentUser?.id || currentUser.account_type === 'Temp/Guest' || currentUser.account_type === 'Temp_Crawl') {
+    // Step 1: Confirm valid authenticated BHNL session (non-guest) without redundant extra DB round-trips
+    let activeUser = currentUser?.id ? currentUser : null;
+    if (!activeUser) {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const authUser = sessionData?.session?.user;
+        if (authUser?.id) {
+            const { data: prof } = await supabase
+                .from('profiles')
+                .select('id, username, account_type, lifestyle_points, details')
+                .eq('id', authUser.id)
+                .maybeSingle();
+            activeUser = prof || { id: authUser.id, username: authUser.email?.split('@')[0] || 'Member', account_type: 'Regular' };
+        }
+    }
+
+    if (!activeUser?.id || activeUser.account_type === 'Temp/Guest' || activeUser.account_type === 'Temp_Crawl') {
         return {
             ok: false,
             reason: 'invalid_account',
@@ -1252,19 +1266,7 @@ export async function redeemReceiptCode(supabase, currentUser, rawCodeInput) {
         };
     }
 
-    const { data: verifiedProfile, error: profErr } = await supabase
-        .from('profiles')
-        .select('id, username, email, account_type, lifestyle_points, details')
-        .eq('id', currentUser.id)
-        .maybeSingle();
-
-    if (profErr || !verifiedProfile) {
-        return {
-            ok: false,
-            reason: 'invalid_account',
-            message: 'Could not verify your Black Hills Nightlife account. Please try again.'
-        };
-    }
+    const verifiedProfile = activeUser;
 
     const nowIso = new Date().toISOString();
     let claimedReceipt = null;
@@ -1291,13 +1293,18 @@ export async function redeemReceiptCode(supabase, currentUser, rawCodeInput) {
                     message: 'This receipt code has been voided by the venue or admin.'
                 };
             }
-            return {
-                ok: false,
-                reason: 'not_found',
-                message: 'Receipt code not found. Double-check the QR code or manual code.'
-            };
+            if (rpcResult.error === 'unauthenticated' || rpcResult.error === 'invalid_account') {
+                return {
+                    ok: false,
+                    reason: 'invalid_account',
+                    message: 'Please sign in with a valid Black Hills Nightlife account to redeem receipt rewards.'
+                };
+            }
+            // If RPC reports not_found, also check fallback storage in case receipt was created prior to migration
+            useFallbackStorage = true;
+        } else {
+            claimedReceipt = rpcResult.receipt || rpcResult;
         }
-        claimedReceipt = rpcResult.receipt || rpcResult;
     } else {
         // Step 2b: Try direct reward_receipts table lookup & atomic conditional update
         const { data: tableRow, error: tableErr } = await supabase

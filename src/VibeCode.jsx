@@ -114,7 +114,7 @@ export default function VibeCode({
     setScannerStatus('processing')
     setScanResult(null)
 
-    const activeUser = profile || currentUser
+    const activeUser = profile || currentUser || (session?.user?.id ? { id: session.user.id, username: session.user.email?.split('@')[0] || 'Member', account_type: 'Regular' } : null)
     const parsed = parseBHNLQrPayload(text)
 
     try {

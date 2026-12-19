@@ -1,12 +1,16 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { supabase } from './supabaseClient'
 import VenueCard, { EVENT_EMOJIS } from './VenueCard'
 import VenueRecurringModal from './VenueRecurringModal'
 import { getDistanceInFeet, getBlackHillsDate, buildVenueRecurringSchedule } from './utils'
 
+const ACTIVE_VISIT_WINDOW_MS = 4 * 60 * 60 * 1000
+
+const normalizeVenueKey = (name) => String(name || '').trim().toLowerCase()
+
 export default function EventsFeed({ currentUser, onViewEntity }) {
   const [rawLineups, setRawLineups] = useState([])
-  const [checkinCounts, setCheckinCounts] = useState({})
+  const [checkinRows, setCheckinRows] = useState([])
   const [sortMode, setSortMode] = useState('distance')
   const [eventTypeFilter, setEventTypeFilter] = useState('All')
   const [venueSearch, setVenueSearch] = useState('')
@@ -32,12 +36,26 @@ export default function EventsFeed({ currentUser, onViewEntity }) {
 
     const checkinChannel = supabase.channel('public:venue_checkins:shared')
       .on('postgres', { event: 'INSERT', schema: 'public', table: 'venue_checkins' }, payload => {
-        const vName = payload.new?.venue_name
-        if (vName) setCheckinCounts(prev => ({ ...prev, [vName]: (prev[vName] || 0) + 1 }))
+        if (payload.new?.venue_name) {
+          setCheckinRows(prev => [...prev, {
+            id: payload.new.id,
+            venue_name: payload.new.venue_name,
+            user_id: payload.new.user_id,
+            created_at: payload.new.created_at || new Date().toISOString(),
+          }])
+        }
       })
       .on('postgres', { event: 'DELETE', schema: 'public', table: 'venue_checkins' }, payload => {
-        const vName = payload.old?.venue_name
-        if (vName) setCheckinCounts(prev => ({ ...prev, [vName]: Math.max(0, (prev[vName] || 0) - 1) }))
+        if (payload.old?.id) {
+          setCheckinRows(prev => prev.filter(r => r.id !== payload.old.id))
+        } else if (payload.old?.venue_name) {
+          const targetKey = normalizeVenueKey(payload.old.venue_name)
+          setCheckinRows(prev => {
+            const idx = prev.findIndex(r => normalizeVenueKey(r.venue_name) === targetKey)
+            if (idx === -1) return prev
+            return [...prev.slice(0, idx), ...prev.slice(idx + 1)]
+          })
+        }
       })
       .subscribe()
 
@@ -49,14 +67,10 @@ export default function EventsFeed({ currentUser, onViewEntity }) {
     const [{ data: venuesData }, { data: eventsData }, { data: checkinsData }] = await Promise.all([
       supabase.from('pages').select('*').eq('page_type', 'Venue').order('name', { ascending: true }),
       supabase.from('events').select('*').eq('status', 'approved'),
-      supabase.from('venue_checkins').select('venue_name'),
+      supabase.from('venue_checkins').select('id, venue_name, user_id, created_at'),
     ])
 
-    const counts = {}
-    ;(checkinsData || []).forEach(row => {
-      if (row.venue_name) counts[row.venue_name] = (counts[row.venue_name] || 0) + 1
-    })
-    setCheckinCounts(counts)
+    setCheckinRows(checkinsData || [])
 
     const today = getBlackHillsDate()
 
@@ -68,6 +82,26 @@ export default function EventsFeed({ currentUser, onViewEntity }) {
     setRawLineups(builtLineups)
     setLoading(false)
   }
+
+  const checkinStats = useMemo(() => {
+    const cutoff = Date.now() - ACTIVE_VISIT_WINDOW_MS
+    const map = {}
+    for (const row of checkinRows) {
+      const key = normalizeVenueKey(row.venue_name)
+      if (!key) continue
+      if (!map[key]) map[key] = { totalCount: 0, activeSet: new Set() }
+      map[key].totalCount += 1
+      const ts = row.created_at ? new Date(row.created_at).getTime() : 0
+      if (ts && ts >= cutoff) {
+        map[key].activeSet.add(row.user_id || row.id || `anon-${map[key].totalCount}`)
+      }
+    }
+    const result = {}
+    for (const [k, v] of Object.entries(map)) {
+      result[k] = { activeCount: v.activeSet.size, totalCount: v.totalCount }
+    }
+    return result
+  }, [checkinRows])
 
   useEffect(() => {
     if (rawLineups.length === 0) return
@@ -85,7 +119,14 @@ export default function EventsFeed({ currentUser, onViewEntity }) {
     }
     const getDist = v => (!userLoc || !v.lat || !v.lng) ? Infinity : getDistanceInFeet(userLoc.lat, userLoc.lon, v.lat, v.lng)
     const getScore = v => { for (let i = 0; i < 7; i++) { if (v.schedule[i]?.event) return i } return 7 }
+    const getStats = v => checkinStats[normalizeVenueKey(v.name)] || { activeCount: 0, totalCount: 0 }
     sorted.sort((a, b) => {
+      if (sortMode === 'busiest') {
+        const sa = getStats(a)
+        const sb = getStats(b)
+        if (sb.activeCount !== sa.activeCount) return sb.activeCount - sa.activeCount
+        if (sb.totalCount !== sa.totalCount) return sb.totalCount - sa.totalCount
+      }
       if (sortMode === 'eventsFirst') {
         const d = getScore(a) - getScore(b)
         if (d !== 0) return d
@@ -95,7 +136,7 @@ export default function EventsFeed({ currentUser, onViewEntity }) {
     setVenueLineups(sorted)
     setDisplayedVenues(sorted.slice(0, ITEMS_PER_PAGE))
     setPage(1)
-  }, [rawLineups, userLoc, sortMode, eventTypeFilter, venueSearch])
+  }, [rawLineups, userLoc, sortMode, eventTypeFilter, venueSearch, checkinStats])
 
   const loadMore = () => {
     setDisplayedVenues(venueLineups.slice(0, (page + 1) * ITEMS_PER_PAGE))
@@ -212,6 +253,7 @@ export default function EventsFeed({ currentUser, onViewEntity }) {
       <div className="flex gap-2 mx-1">
         {[
           { key: 'distance', label: '📍 Nearest' },
+          { key: 'busiest', label: '🔥 Busiest' },
           { key: 'eventsFirst', label: '🗓️ Events' },
         ].map(({ key, label }) => (
           <button
@@ -257,17 +299,21 @@ export default function EventsFeed({ currentUser, onViewEntity }) {
       ) : (
         <>
           <div className="space-y-3 mx-1">
-            {displayedVenues.map(venue => (
-              <VenueCard
-                key={venue.id}
-                venue={venue}
-                currentUser={currentUser}
-                liveCount={checkinCounts[venue.name] || 0}
-                onOpenVenue={() => onViewEntity(venue.name)}
-                onOpenEvent={(slot, v) => handleOpenEvent(v || venue, slot)}
-                onAdminEdit={v => handleOpenEvent(v || venue, (v || venue)?.schedule?.[0])}
-              />
-            ))}
+            {displayedVenues.map(venue => {
+              const stats = checkinStats[normalizeVenueKey(venue.name)] || { activeCount: 0, totalCount: 0 }
+              return (
+                <VenueCard
+                  key={venue.id}
+                  venue={venue}
+                  currentUser={currentUser}
+                  activeCount={stats.activeCount}
+                  totalCount={stats.totalCount}
+                  onOpenVenue={() => onViewEntity(venue.name)}
+                  onOpenEvent={(slot, v) => handleOpenEvent(v || venue, slot)}
+                  onAdminEdit={v => handleOpenEvent(v || venue, (v || venue)?.schedule?.[0])}
+                />
+              )
+            })}
           </div>
 
           {displayedVenues.length < venueLineups.length && (

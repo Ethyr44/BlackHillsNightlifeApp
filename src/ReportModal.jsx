@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import { supabase } from './supabaseClient'
 import { toast } from './GlobalToast'
 import { REPORT_REASONS, submitContentReport, blockUserOnProfile } from './utils'
@@ -69,10 +70,10 @@ export default function ReportModal({
     onClose()
   }
 
-  return (
+  const modalContent = (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[320] flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fade-in"
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fade-in"
     >
       <div
         onClick={e => e.stopPropagation()}
@@ -176,4 +177,6 @@ export default function ReportModal({
       </div>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent
 }

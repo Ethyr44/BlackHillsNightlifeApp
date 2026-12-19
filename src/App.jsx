@@ -9,7 +9,7 @@ import { GlobalToast } from './GlobalToast'
 import GlobalHeader from './GlobalHeader'
 import BottomNav from './BottomNav'
 import BackgroundManager from './BackgroundManager'
-import { awardLifestylePoints, getTodayBlackHillsKey, getBlackHillsDayStartUtcIso, redeemReceiptCode, recordVenueVisit, getBlockedUserIdsSet } from './utils'
+import { awardLifestylePoints, getTodayBlackHillsKey, getBlackHillsDayStartUtcIso, redeemReceiptCode, recordVenueVisit, getBlockedUserIdsSet, getDistanceInFeet } from './utils'
 import LegalAgreementGate, { hasUserAcceptedCurrentLegal } from './LegalAgreements'
 
 // 🟢 NEW: Direct Code Splitting for the flattened navigation & overlays
@@ -473,43 +473,83 @@ function MainApp() {
   }, [currentUser, searchParams])
 
   useEffect(() => {
-    if (!currentUser) return;
-    let watchId;
-    let lastUpdateTime = 0;
+    if (!currentUser?.id) return;
+    let watchId = null;
+    let bestFix = null; // { lat, lng, accuracy, timestamp }
+    let lastSavedFix = null; // { lat, lng, accuracy, timestamp }
 
-    const updateUserPosition = async (position) => {
-      const { latitude, longitude } = position.coords;
-      const nowIso = new Date().toISOString();
-      await supabase.from('profiles').update({
-        current_lat: latitude,
-        current_lng: longitude,
-        last_active: nowIso
-      }).eq('id', currentUser.id);
+    const handleGpsFix = async (position, { forceSave = false } = {}) => {
+      const { latitude, longitude, accuracy } = position.coords || {};
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+
+      const acc = Number.isFinite(accuracy) && accuracy > 0 ? accuracy : 9999;
+      const now = Date.now();
+
+      // Reject extreme IP/cell-tower spikes (>1500m) outright so we never teleport users miles away
+      if (acc > 1500) return;
+
+      // Reject noisy coarse readings (>150m) once we have a recent tighter GPS lock
+      const bestIsFresh = bestFix && (now - bestFix.timestamp < 3 * 60 * 1000);
+      if (bestIsFresh && acc > 150 && acc > bestFix.accuracy * 2.2) {
+        return;
+      }
+      if (bestIsFresh && bestFix.accuracy <= 65 && acc > 150) {
+        return;
+      }
+
+      // Track the tightest recent fix (or refresh bestFix when moving cleanly with solid accuracy)
+      if (
+        !bestFix ||
+        acc <= bestFix.accuracy ||
+        (acc <= 65 && now - bestFix.timestamp >= 15000) ||
+        (now - bestFix.timestamp > 2 * 60 * 1000 && acc <= 150)
+      ) {
+        bestFix = { lat: latitude, lng: longitude, accuracy: acc, timestamp: now };
+      }
+
+      // Broadcast instant local fix to Map.jsx so the self pin & accuracy ring snap immediately
+      const fixDetail = { lat: latitude, lng: longitude, accuracy: acc, timestamp: now };
+      try {
+        sessionStorage.setItem('bhnl_last_gps_fix', JSON.stringify(fixDetail));
+      } catch {}
+      window.dispatchEvent(new CustomEvent('bhnl-gps-update', { detail: fixDetail }));
+
+      const isFirstSave = !lastSavedFix;
+      const isAccuracyUpgrade =
+        lastSavedFix &&
+        acc < lastSavedFix.accuracy * 0.75 &&
+        (lastSavedFix.accuracy - acc) >= 10;
+      const movedFeet = lastSavedFix
+        ? getDistanceInFeet(lastSavedFix.lat, lastSavedFix.lng, latitude, longitude)
+        : Infinity;
+      const elapsedMs = lastSavedFix ? now - lastSavedFix.timestamp : Infinity;
+      const isMeaningfulMove = movedFeet >= 25 && elapsedMs >= 15000 && acc <= 150;
+      const isHeartbeat = elapsedMs >= 60000 && acc <= Math.max(150, (bestFix?.accuracy || 150) * 1.5);
+
+      if (forceSave || isFirstSave || isAccuracyUpgrade || isMeaningfulMove || isHeartbeat) {
+        lastSavedFix = { lat: latitude, lng: longitude, accuracy: acc, timestamp: now };
+        const nowIso = new Date().toISOString();
+        await supabase.from('profiles').update({
+          current_lat: latitude,
+          current_lng: longitude,
+          last_active: nowIso
+        }).eq('id', currentUser.id);
+      }
     };
 
     const pingLocation = () => {
       const isEnabled = localStorage.getItem('bhnl_location_enabled') === 'true';
       if (isEnabled && navigator.geolocation) {
-        // Immediately lock in current position when opening the app
         navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            lastUpdateTime = Date.now();
-            updateUserPosition(pos);
-          },
+          (pos) => handleGpsFix(pos),
           () => {},
-          { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+          { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
         );
 
         watchId = navigator.geolocation.watchPosition(
-          async (position) => {
-             const now = Date.now();
-             if (now - lastUpdateTime >= 60000) {
-                 lastUpdateTime = now;
-                 await updateUserPosition(position);
-             }
-          },
-          (err) => console.error("Radar Sweep Error:", err),
-          { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+          (position) => handleGpsFix(position),
+          (err) => console.warn('Radar Sweep Warning:', err?.message || err),
+          { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
         );
       }
     };
@@ -518,19 +558,16 @@ function MainApp() {
     const handleVisibilityLocationSync = () => {
       if (document.visibilityState === 'visible' && localStorage.getItem('bhnl_location_enabled') === 'true' && navigator.geolocation) {
         navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            lastUpdateTime = Date.now();
-            updateUserPosition(pos);
-          },
+          (pos) => handleGpsFix(pos),
           () => {},
-          { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+          { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
         );
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityLocationSync);
 
     return () => {
-      if (watchId) navigator.geolocation.clearWatch(watchId);
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
       document.removeEventListener('visibilitychange', handleVisibilityLocationSync);
     };
   }, [currentUser?.id]);

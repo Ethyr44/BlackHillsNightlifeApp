@@ -22,25 +22,51 @@ const hasCustomImage = (url) => {
   return url.startsWith('http') && !url.includes('dicebear') && !url.includes('shapes/svg')
 }
 
-function useLiveVenueCount(venueName) {
-  const [count, setCount] = useState(0)
+const ACTIVE_VISIT_WINDOW_MS = 4 * 60 * 60 * 1000
+
+function computeVenueStats(rows) {
+  const cutoff = Date.now() - ACTIVE_VISIT_WINDOW_MS
+  const activeUsers = new Set()
+  let totalCount = 0
+  for (const row of rows || []) {
+    totalCount += 1
+    const ts = row.created_at ? new Date(row.created_at).getTime() : 0
+    if (ts && ts >= cutoff) {
+      activeUsers.add(row.user_id || row.id || `anon-${totalCount}`)
+    }
+  }
+  return { activeCount: activeUsers.size, totalCount }
+}
+
+function useLiveVenueStats(venueName) {
+  const [stats, setStats] = useState({ activeCount: 0, totalCount: 0 })
   useEffect(() => {
     if (!venueName) return
-    const fetchCount = async () => {
-      const { count: n } = await supabase
+    let mounted = true
+    const fetchStats = async () => {
+      const { data } = await supabase
         .from('venue_checkins')
-        .select('*', { count: 'exact', head: true })
-        .eq('venue_name', venueName)
-      setCount(n || 0)
+        .select('id, user_id, created_at')
+        .ilike('venue_name', String(venueName).trim())
+      if (mounted) setStats(computeVenueStats(data || []))
     }
-    fetchCount()
-    const channel = supabase.channel(`public:venue_checkins:${venueName}`)
-      .on('postgres', { event: 'INSERT', schema: 'public', table: 'venue_checkins', filter: `venue_name=eq.${venueName}` }, () => setCount(c => c + 1))
-      .on('postgres', { event: 'DELETE', schema: 'public', table: 'venue_checkins', filter: `venue_name=eq.${venueName}` }, () => setCount(c => Math.max(0, c - 1)))
+    fetchStats()
+    const channel = supabase.channel(`public:venue_checkins:card:${venueName}`)
+      .on('postgres', { event: 'INSERT', schema: 'public', table: 'venue_checkins' }, payload => {
+        if (String(payload.new?.venue_name || '').trim().toLowerCase() === String(venueName).trim().toLowerCase()) {
+          fetchStats()
+        }
+      })
+      .on('postgres', { event: 'DELETE', schema: 'public', table: 'venue_checkins' }, () => {
+        fetchStats()
+      })
       .subscribe()
-    return () => supabase.removeChannel(channel)
+    return () => {
+      mounted = false
+      supabase.removeChannel(channel)
+    }
   }, [venueName])
-  return count
+  return stats
 }
 
 const getVenueStatus = (venue) => {
@@ -68,9 +94,24 @@ const getVenueStatus = (venue) => {
   return { label: 'Closed', color: 'rgba(255,255,255,0.2)', glow: 'transparent' }
 }
 
-export default function VenueCard({ venue, currentUser, liveCount: propLiveCount, onOpenVenue, onOpenEvent, onAdminEdit }) {
-  const fallbackCount = useLiveVenueCount(propLiveCount === undefined ? venue.name : null)
-  const liveCount = propLiveCount !== undefined ? propLiveCount : fallbackCount
+export default function VenueCard({
+  venue,
+  currentUser,
+  activeCount: propActiveCount,
+  totalCount: propTotalCount,
+  liveCount: propLiveCount,
+  onOpenVenue,
+  onOpenEvent,
+  onAdminEdit,
+}) {
+  const needsFallback = propActiveCount === undefined && propTotalCount === undefined && propLiveCount === undefined
+  const fallbackStats = useLiveVenueStats(needsFallback ? venue.name : null)
+  const activeCount = propActiveCount !== undefined ? propActiveCount : fallbackStats.activeCount
+  const totalCount = propTotalCount !== undefined
+    ? propTotalCount
+    : propLiveCount !== undefined
+      ? propLiveCount
+      : fallbackStats.totalCount
   const status = getVenueStatus(venue)
   const hasBg = hasCustomImage(venue.profile_pic)
   const canManage = currentUser?.account_type === 'Admin' || Boolean(venue?.owner_id && currentUser?.id === venue.owner_id)
@@ -120,16 +161,41 @@ export default function VenueCard({ venue, currentUser, liveCount: propLiveCount
             </span>
           </div>
 
-          {/* Visit counter */}
+          {/* Visit counter: Active Now (4h) + All-Time Visits */}
           <div>
-            <div
-              className="font-black leading-none mb-1"
-              style={{ fontSize: 42, fontFamily: "'Plus Jakarta Sans', sans-serif", color: 'rgba(255,255,255,0.9)' }}
-            >
-              {liveCount}
+            <div className="flex items-baseline gap-1.5 leading-none mb-1">
+              <span
+                className="font-black leading-none"
+                style={{
+                  fontSize: 38,
+                  fontFamily: "'Plus Jakarta Sans', sans-serif",
+                  color: activeCount > 0 ? '#34d399' : 'rgba(255,255,255,0.88)',
+                  textShadow: activeCount > 0 ? '0 0 18px rgba(52,211,153,0.45)' : 'none',
+                }}
+              >
+                {activeCount}
+              </span>
+              {activeCount > 0 && (
+                <span
+                  className="w-2 h-2 rounded-full bg-emerald-400 flex-shrink-0 mb-1"
+                  style={{ boxShadow: '0 0 8px rgba(52,211,153,0.9)', animation: 'pulse-soft 1.8s ease-in-out infinite' }}
+                />
+              )}
             </div>
-            <div className="text-[9px] font-semibold uppercase tracking-wider text-white/30" style={{ fontFamily: 'Inter, sans-serif' }}>
-              BHNL Visits
+            <div
+              className="text-[9px] font-bold uppercase tracking-wider"
+              style={{
+                fontFamily: 'Inter, sans-serif',
+                color: activeCount > 0 ? 'rgba(52,211,153,0.9)' : 'rgba(255,255,255,0.45)',
+              }}
+            >
+              Active Now
+            </div>
+            <div
+              className="text-[9px] font-semibold uppercase tracking-wider text-white/30 mt-0.5"
+              style={{ fontFamily: 'Inter, sans-serif' }}
+            >
+              {totalCount.toLocaleString()} All-Time
             </div>
           </div>
         </div>

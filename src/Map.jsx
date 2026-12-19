@@ -61,18 +61,208 @@ export default function Map({ currentUser, onViewEntity }) {
 
   const markersRef = useRef([])
   const userMarkersRef = useRef([])
+  const accuracyCircleRef = useRef(null)
+  const gpsRefreshWatchRef = useRef(null)
+  const gpsRefreshTimerRef = useRef(null)
+  const hasInitialCenteredRef = useRef(false)
+
+  const readCachedGpsFix = () => {
+    try {
+      const raw = sessionStorage.getItem('bhnl_last_gps_fix')
+      if (!raw) return null
+      const parsed = JSON.parse(raw)
+      if (
+        Number.isFinite(parsed?.lat) &&
+        Number.isFinite(parsed?.lng) &&
+        Date.now() - (parsed?.timestamp || 0) < 10 * 60 * 1000
+      ) {
+        return parsed
+      }
+    } catch {}
+    return null
+  }
+
+  const initialGps = readCachedGpsFix()
+  const [selfGps, setSelfGps] = useState(() => {
+    if (initialGps) return initialGps
+    if (currentUser?.current_lat && currentUser?.current_lng) {
+      return {
+        lat: parseFloat(currentUser.current_lat),
+        lng: parseFloat(currentUser.current_lng),
+        accuracy: null,
+        timestamp: Date.now()
+      }
+    }
+    return null
+  })
+  const [locatingGps, setLocatingGps] = useState(false)
 
   const [mapCenter, setMapCenter] = useState(
-      currentUser?.current_lat && currentUser?.current_lng 
-      ? { lat: parseFloat(currentUser.current_lat), lng: parseFloat(currentUser.current_lng) } 
-      : { lat: 44.0805, lng: -103.2310 }
+    initialGps
+      ? { lat: initialGps.lat, lng: initialGps.lng }
+      : currentUser?.current_lat && currentUser?.current_lng
+        ? { lat: parseFloat(currentUser.current_lat), lng: parseFloat(currentUser.current_lng) }
+        : { lat: 44.0805, lng: -103.2310 }
   );
 
+  // Listen to live high-accuracy GPS refinements emitted by App.jsx
   useEffect(() => {
-      if (currentUser?.current_lat && currentUser?.current_lng) {
-          setMapCenter({ lat: parseFloat(currentUser.current_lat), lng: parseFloat(currentUser.current_lng) });
+    const onGpsUpdate = (e) => {
+      const detail = e?.detail
+      if (!detail || !Number.isFinite(detail.lat) || !Number.isFinite(detail.lng)) return
+      setSelfGps(prev => {
+        if (
+          prev?.accuracy &&
+          detail.accuracy &&
+          detail.accuracy > 150 &&
+          detail.accuracy > prev.accuracy * 2.2
+        ) {
+          return prev
+        }
+        return detail
+      })
+      setMapCenter({ lat: detail.lat, lng: detail.lng })
+      if (currentUser?.id) {
+        setActiveUsers(prev => {
+          const updated = {
+            id: currentUser.id,
+            current_lat: detail.lat,
+            current_lng: detail.lng,
+            last_active: new Date().toISOString()
+          }
+          const exists = prev.some(u => u.id === currentUser.id)
+          return exists ? prev.map(u => (u.id === currentUser.id ? updated : u)) : [...prev, updated]
+        })
       }
-  }, [currentUser?.current_lat, currentUser?.current_lng]);
+    }
+    window.addEventListener('bhnl-gps-update', onGpsUpdate)
+    return () => window.removeEventListener('bhnl-gps-update', onGpsUpdate)
+  }, [currentUser?.id])
+
+  useEffect(() => {
+    if (currentUser?.current_lat && currentUser?.current_lng) {
+      const lat = parseFloat(currentUser.current_lat)
+      const lng = parseFloat(currentUser.current_lng)
+      setMapCenter({ lat, lng })
+      setSelfGps(prev => prev || { lat, lng, accuracy: null, timestamp: Date.now() })
+    }
+  }, [currentUser?.current_lat, currentUser?.current_lng])
+
+  // Actively request a crisp high-accuracy GPS fix (samples briefly for best satellite lock)
+  const refreshHighAccuracyGps = ({ panToFix = false, zoomIfFar = false } = {}) => {
+    if (!navigator.geolocation) {
+      if (panToFix && mapInstance && mapCenter) mapInstance.panTo(mapCenter)
+      return
+    }
+
+    if (gpsRefreshWatchRef.current !== null) {
+      navigator.geolocation.clearWatch(gpsRefreshWatchRef.current)
+      gpsRefreshWatchRef.current = null
+    }
+    if (gpsRefreshTimerRef.current) {
+      clearTimeout(gpsRefreshTimerRef.current)
+      gpsRefreshTimerRef.current = null
+    }
+
+    setLocatingGps(true)
+    let bestFix = null
+    let settled = false
+
+    const applyFix = async (fix, shouldPan) => {
+      if (!fix) return
+      setSelfGps(fix)
+      setMapCenter({ lat: fix.lat, lng: fix.lng })
+      try {
+        sessionStorage.setItem('bhnl_last_gps_fix', JSON.stringify(fix))
+      } catch {}
+      if (shouldPan && mapInstance) {
+        mapInstance.panTo({ lat: fix.lat, lng: fix.lng })
+        if (zoomIfFar && (mapInstance.getZoom() || 0) < 16) {
+          mapInstance.setZoom(16)
+        }
+      }
+      if (currentUser?.id) {
+        const nowIso = new Date().toISOString()
+        setActiveUsers(prev => {
+          const updated = { id: currentUser.id, current_lat: fix.lat, current_lng: fix.lng, last_active: nowIso }
+          const exists = prev.some(u => u.id === currentUser.id)
+          return exists ? prev.map(u => (u.id === currentUser.id ? updated : u)) : [...prev, updated]
+        })
+        await supabase.from('profiles').update({
+          current_lat: fix.lat,
+          current_lng: fix.lng,
+          last_active: nowIso
+        }).eq('id', currentUser.id)
+      }
+    }
+
+    const finish = () => {
+      if (settled) return
+      settled = true
+      if (gpsRefreshWatchRef.current !== null) {
+        navigator.geolocation.clearWatch(gpsRefreshWatchRef.current)
+        gpsRefreshWatchRef.current = null
+      }
+      if (gpsRefreshTimerRef.current) {
+        clearTimeout(gpsRefreshTimerRef.current)
+        gpsRefreshTimerRef.current = null
+      }
+      setLocatingGps(false)
+      if (bestFix) {
+        applyFix(bestFix, panToFix)
+      } else if (panToFix && mapInstance && mapCenter) {
+        mapInstance.panTo(mapCenter)
+      }
+    }
+
+    gpsRefreshWatchRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        const { latitude, longitude, accuracy } = pos.coords || {}
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return
+        const acc = Number.isFinite(accuracy) && accuracy > 0 ? accuracy : 9999
+        if (acc > 1500) return
+
+        if (!bestFix || acc < bestFix.accuracy) {
+          bestFix = { lat: latitude, lng: longitude, accuracy: acc, timestamp: Date.now() }
+          // Immediately update visual position while tightening lock
+          if (acc <= 150) {
+            setSelfGps(bestFix)
+            if (panToFix && mapInstance) mapInstance.panTo({ lat: latitude, lng: longitude })
+          }
+        }
+
+        // Tight GPS satellite lock achieved (<= 25m): finish immediately
+        if (acc <= 25) {
+          finish()
+        }
+      },
+      () => {
+        finish()
+      },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+    )
+
+    // Allow up to 5.5s to tighten satellite fix before settling on the tightest fix received
+    gpsRefreshTimerRef.current = setTimeout(finish, 5500)
+  }
+
+  // Trigger a fresh high-accuracy GPS refinement when opening the Map
+  useEffect(() => {
+    const isEnabled = localStorage.getItem('bhnl_location_enabled') === 'true'
+    if (isEnabled && navigator.geolocation) {
+      refreshHighAccuracyGps({ panToFix: false })
+    }
+    return () => {
+      if (gpsRefreshWatchRef.current !== null) {
+        navigator.geolocation.clearWatch(gpsRefreshWatchRef.current)
+        gpsRefreshWatchRef.current = null
+      }
+      if (gpsRefreshTimerRef.current) {
+        clearTimeout(gpsRefreshTimerRef.current)
+        gpsRefreshTimerRef.current = null
+      }
+    }
+  }, [])
 
   const toggleFilter = (key) => {
     setFilters(prev => ({ ...prev, [key]: !prev[key] }));
@@ -188,15 +378,30 @@ export default function Map({ currentUser, onViewEntity }) {
       const tomorrow = new Date(today);
       tomorrow.setDate(tomorrow.getDate() + 1); // Start of tomorrow
 
-      const [venueRes, eventRes, giftRes] = await Promise.all([
+      const [venueRes, eventRes, giftRes, checkinRes] = await Promise.all([
         supabase.from('pages').select('*').eq('page_type', 'Venue').not('lat', 'is', null),
         supabase.from('events').select('*').eq('status', 'approved'),
-        supabase.from('geo_gifts').select('*')
+        supabase.from('geo_gifts').select('*'),
+        supabase.from('venue_checkins').select('id, venue_name, user_id, created_at')
       ]);
 
       const venueData = venueRes.data;
       const eventData = eventRes.data;
       let giftData = giftRes.data || [];
+      const checkinData = checkinRes.data || [];
+
+      const activeCutoffMs = Date.now() - 4 * 60 * 60 * 1000;
+      const checkinMap = {};
+      checkinData.forEach((row, idx) => {
+        const key = String(row.venue_name || '').trim().toLowerCase();
+        if (!key) return;
+        if (!checkinMap[key]) checkinMap[key] = { totalVisits: 0, activeSet: new Set() };
+        checkinMap[key].totalVisits += 1;
+        const ts = row.created_at ? new Date(row.created_at).getTime() : 0;
+        if (ts && ts >= activeCutoffMs) {
+          checkinMap[key].activeSet.add(row.user_id || row.id || `anon-${idx}`);
+        }
+      });
 
       // Filter eventData down to ALL events (Recurring, Non-Recurring, Special) happening today (Black Hills Time)
       const todaysEventsFiltered = (eventData || []).filter(e =>
@@ -242,11 +447,15 @@ export default function Map({ currentUser, onViewEntity }) {
              if (now >= startToday && now <= endToday) isLiveNow = true;
          }
 
+         const vStats = checkinMap[venueClean] || { totalVisits: 0, activeSet: new Set() };
+
          return {
              ...v,
              isLive: isLiveNow,
              eventToday: hasEventToday ? todaysEvents[0] : null,
-             eventsToday: todaysEvents
+             eventsToday: todaysEvents,
+             activeVisitors: vStats.activeSet.size,
+             totalVisits: vStats.totalVisits
          }
       }) : []
 
@@ -302,7 +511,8 @@ export default function Map({ currentUser, onViewEntity }) {
   }, [])
 
   useEffect(() => {
-      if (mapInstance && mapCenter) {
+      if (mapInstance && mapCenter && !hasInitialCenteredRef.current) {
+          hasInitialCenteredRef.current = true;
           mapInstance.panTo(mapCenter);
       }
   }, [mapCenter, mapInstance]);
@@ -370,7 +580,11 @@ export default function Map({ currentUser, onViewEntity }) {
               // 2. Check if a KSocial session is currently active
               const isLive = venue.isLive;
               
-              // 3. Create the Marker Element (Glows neon pink whenever an Event — Recurring, Non-Recurring, or Special — is taking place today)
+              // 3. Create the center-anchored Marker Element (AdvancedMarkerElement anchors at bottom-center by default, so translateY(50%) dead-centers circular pins on exact coordinates)
+              const wrapper = document.createElement('div');
+              wrapper.style.transform = 'translateY(50%)';
+              wrapper.style.cursor = 'pointer';
+
               const el = document.createElement('div');
               if (hasEventToday || isLive) {
                   el.className = 'w-5 h-5 rounded-full bg-[#ff2d78] border-2 border-white animate-pulse transition-all z-50';
@@ -378,18 +592,18 @@ export default function Map({ currentUser, onViewEntity }) {
               } else {
                   el.className = 'w-4 h-4 rounded-full bg-purple-600 border-2 border-[#090812] shadow-lg opacity-85 transition-all';
               }
-              el.style.cursor = 'pointer';
 
               // 4. Add a special icon inside the dot ONLY if it is KSocial Live
               if (isLive) {
                   el.innerHTML = `<span style="font-size: 10px; display: flex; align-items: center; justify-content: center; height: 100%; width: 100%;">🎤</span>`;
               }
+              wrapper.appendChild(el);
 
           const marker = new window.google.maps.marker.AdvancedMarkerElement({ 
               position, 
               map: mapInstance, 
               title: venue.name, 
-                  content: el,
+                  content: wrapper,
               zIndex: 100,
               collisionBehavior: 'REQUIRED'
           })
@@ -414,7 +628,7 @@ export default function Map({ currentUser, onViewEntity }) {
 
               const position = { lat: parseFloat(gift.lat), lng: parseFloat(gift.lng) }
               const dotDiv = document.createElement('div')
-              
+              dotDiv.style.transform = 'translateY(50%)'
               dotDiv.innerHTML = `<div class="w-5 h-5 bg-green-500 shadow-[0_0_25px_rgba(34,197,94,1)] animate-pulse rounded-full border-2 border-white transition-transform duration-300"></div>`
               dotDiv.style.cursor = 'pointer'
 
@@ -484,12 +698,32 @@ export default function Map({ currentUser, onViewEntity }) {
       userMarkersRef.current.forEach(marker => { marker.map = null })
       userMarkersRef.current = []
 
+      if (accuracyCircleRef.current) {
+          accuracyCircleRef.current.setMap(null)
+          accuracyCircleRef.current = null
+      }
+
       if (filters.users) {
-          activeUsers.forEach(user => {
+          const usersToPlot = [...activeUsers]
+          // Ensure current user always reflects the freshest local GPS fix immediately
+          if (currentUser?.id && selfGps?.lat && selfGps?.lng) {
+              const selfIdx = usersToPlot.findIndex(u => u.id === currentUser.id)
+              const selfEntry = {
+                  id: currentUser.id,
+                  current_lat: selfGps.lat,
+                  current_lng: selfGps.lng,
+                  last_active: new Date().toISOString()
+              }
+              if (selfIdx >= 0) usersToPlot[selfIdx] = selfEntry
+              else usersToPlot.push(selfEntry)
+          }
+
+          usersToPlot.forEach(user => {
               if (!user.current_lat || !user.current_lng) return
               const isSelf = currentUser?.id && user.id === currentUser.id
               const position = { lat: parseFloat(user.current_lat), lng: parseFloat(user.current_lng) }
               const dotDiv = document.createElement('div')
+              dotDiv.style.transform = 'translateY(50%)'
               if (isSelf) {
                   dotDiv.innerHTML = `<div class="w-3.5 h-3.5 bg-[#f5c542] rounded-full shadow-[0_0_16px_rgba(245,197,66,1)] border-2 border-white animate-pulse"></div>`
               } else {
@@ -504,9 +738,35 @@ export default function Map({ currentUser, onViewEntity }) {
                   collisionBehavior: isSelf ? 'REQUIRED' : 'OPTIONAL_AND_HIDES_LOWER_PRIORITY'
               })
               userMarkersRef.current.push(marker)
+
+              // Render translucent GPS Accuracy Halo around the user's own marker
+              if (isSelf && window.google.maps.Circle) {
+                  const accuracyMeters = Number.isFinite(selfGps?.accuracy) && selfGps.accuracy > 0
+                      ? Math.min(Math.max(selfGps.accuracy, 10), 150)
+                      : 18
+                  accuracyCircleRef.current = new window.google.maps.Circle({
+                      map: mapInstance,
+                      center: position,
+                      radius: accuracyMeters,
+                      fillColor: '#f5c542',
+                      fillOpacity: 0.13,
+                      strokeColor: '#f5c542',
+                      strokeOpacity: 0.45,
+                      strokeWeight: 1.5,
+                      clickable: false,
+                      zIndex: 40
+                  })
+              }
           })
       }
-  }, [activeUsers, mapInstance, filters.users, currentUser?.id])
+
+      return () => {
+          if (accuracyCircleRef.current) {
+              accuracyCircleRef.current.setMap(null)
+              accuracyCircleRef.current = null
+          }
+      }
+  }, [activeUsers, mapInstance, filters.users, currentUser?.id, selfGps?.lat, selfGps?.lng, selfGps?.accuracy])
 
   const handleClaimGift = async () => {
       setClaiming(true)
@@ -608,6 +868,25 @@ export default function Map({ currentUser, onViewEntity }) {
 
               const visitRes = await recordVenueVisit(supabase, currentUser, venue.name, { source: 'map' })
 
+              if (visitRes.ok) {
+                  const { data: refreshedRows } = await supabase
+                      .from('venue_checkins')
+                      .select('id, user_id, created_at')
+                      .ilike('venue_name', String(venue.name).trim())
+                  if (refreshedRows) {
+                      const cutoff = Date.now() - 4 * 60 * 60 * 1000
+                      const activeSet = new Set()
+                      refreshedRows.forEach((row, idx) => {
+                          const ts = row.created_at ? new Date(row.created_at).getTime() : 0
+                          if (ts && ts >= cutoff) activeSet.add(row.user_id || row.id || `anon-${idx}`)
+                      })
+                      const nextActive = activeSet.size
+                      const nextTotal = refreshedRows.length
+                      setVenues(prev => prev.map(v => v.id === venue.id ? { ...v, activeVisitors: nextActive, totalVisits: nextTotal } : v))
+                      setActiveVenue(prev => prev && prev.id === venue.id ? { ...prev, activeVisitors: nextActive, totalVisits: nextTotal } : prev)
+                  }
+              }
+
               if (!visitRes.ok) {
                   alert("Link Failed: " + (visitRes.message || 'Unable to check in.'))
               } else if (visitRes.bonusApplied) {
@@ -685,13 +964,16 @@ export default function Map({ currentUser, onViewEntity }) {
 
   let activeVenueDistance = null;
   let activeGiftDistance = null;
-  
-  if (currentUser?.current_lat && currentUser?.current_lng) {
+
+  const liveUserLat = selfGps?.lat ?? (currentUser?.current_lat ? parseFloat(currentUser.current_lat) : null);
+  const liveUserLng = selfGps?.lng ?? (currentUser?.current_lng ? parseFloat(currentUser.current_lng) : null);
+
+  if (Number.isFinite(liveUserLat) && Number.isFinite(liveUserLng)) {
       if (activeVenue) {
-          activeVenueDistance = getDistanceInFeet(currentUser.current_lat, currentUser.current_lng, activeVenue.lat, activeVenue.lng)
+          activeVenueDistance = getDistanceInFeet(liveUserLat, liveUserLng, activeVenue.lat, activeVenue.lng)
       }
       if (activeGift) {
-          activeGiftDistance = getDistanceInFeet(currentUser.current_lat, currentUser.current_lng, activeGift.lat, activeGift.lng)
+          activeGiftDistance = getDistanceInFeet(liveUserLat, liveUserLng, activeGift.lat, activeGift.lng)
       }
   }
 
@@ -753,9 +1035,24 @@ export default function Map({ currentUser, onViewEntity }) {
         )}
         <div id="map" ref={mapRef} className={`absolute inset-0 bg-[#090812] z-0 ${isPlacingGift ? 'cursor-crosshair' : ''}`}></div>
         
-        {/* Recenter Button */}
-        <div className="absolute top-4 right-4 z-40">
-            <button onClick={() => {if(mapInstance && mapCenter) mapInstance.panTo(mapCenter)}} className="bg-black/60 backdrop-blur-md p-3 rounded-2xl border border-white/10 text-white shadow-[0_0_20px_rgba(0,0,0,0.8)]">🛰️</button>
+        {/* Recenter & Live GPS Lock Button */}
+        <div className="absolute top-4 right-4 z-40 flex flex-col items-end gap-1.5">
+            <button
+                onClick={() => refreshHighAccuracyGps({ panToFix: true, zoomIfFar: true })}
+                title="Refresh GPS lock and recenter"
+                className={`bg-black/70 backdrop-blur-md p-3 rounded-2xl border text-white shadow-[0_0_20px_rgba(0,0,0,0.8)] transition-all active:scale-95 ${
+                    locatingGps ? 'border-[#f5c542] animate-pulse' : 'border-white/15 hover:border-white/35'
+                }`}
+            >
+                {locatingGps ? '📡' : '🛰️'}
+            </button>
+            {Number.isFinite(selfGps?.accuracy) && (
+                <span className="px-2 py-0.5 rounded-full bg-black/75 border border-white/10 text-[9px] font-bold uppercase tracking-wider text-gray-300 backdrop-blur-md">
+                    {locatingGps
+                        ? 'Locking GPS...'
+                        : `±${Math.round(selfGps.accuracy * 3.28084)} ft`}
+                </span>
+            )}
         </div>
       </div>
 

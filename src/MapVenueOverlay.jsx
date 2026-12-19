@@ -68,15 +68,33 @@ export default function MapVenueOverlay({ venue, distance, isProcessing, onCheck
                         )}
                     </div>
 
-                    {distance !== null && distance !== undefined && (
-                        <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        {distance !== null && distance !== undefined && (
                             <span className="bg-blue-900/30 text-blue-400 border border-blue-500/30 px-3 py-1 rounded-lg text-[10px] font-bold uppercase tracking-widest">
                                 {distance < 5280
                                     ? `${Math.round(distance)} ft away`
                                     : `${(distance / 5280).toFixed(1)} miles away`}
                             </span>
-                        </div>
-                    )}
+                        )}
+                        <span
+                            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[10px] font-bold uppercase tracking-widest border ${
+                                (venue.activeVisitors || 0) > 0
+                                    ? 'bg-emerald-950/50 text-emerald-300 border-emerald-500/40'
+                                    : 'bg-white/[0.05] text-gray-300 border-white/10'
+                            }`}
+                        >
+                            <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                    (venue.activeVisitors || 0) > 0
+                                        ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)] animate-pulse'
+                                        : 'bg-gray-500'
+                                }`}
+                            />
+                            <span>{venue.activeVisitors || 0} Active Now</span>
+                            <span className="text-white/30">·</span>
+                            <span className="text-gray-400">{(venue.totalVisits || 0).toLocaleString()} All-Time</span>
+                        </span>
+                    </div>
 
                     {/* Happening Today Section */}
                     {hasEventToday && (

@@ -36,6 +36,7 @@ export default function VenueVisitShowcaseModal({
 }) {
   const [venue, setVenue] = useState(null)
   const [events, setEvents] = useState([])
+  const [visitorStats, setVisitorStats] = useState({ activeCount: 0, totalCount: 0 })
   const [loading, setLoading] = useState(true)
   const [activeSection, setActiveSection] = useState('events') // 'events' | 'menu' | 'info'
 
@@ -46,7 +47,7 @@ export default function VenueVisitShowcaseModal({
     async function loadShowcase() {
       setLoading(true)
       const cleanName = String(venueName).trim()
-      const [{ data: pageRow }, { data: evRows }] = await Promise.all([
+      const [{ data: pageRow }, { data: evRows }, { data: checkinRows }] = await Promise.all([
         supabase
           .from('pages')
           .select('*')
@@ -57,10 +58,21 @@ export default function VenueVisitShowcaseModal({
           .from('events')
           .select('*')
           .ilike('venue', cleanName)
-          .eq('status', 'approved')
+          .eq('status', 'approved'),
+        supabase
+          .from('venue_checkins')
+          .select('id, user_id, created_at')
+          .ilike('venue_name', cleanName)
       ])
 
       if (!active) return
+      const cutoff = Date.now() - 4 * 60 * 60 * 1000
+      const activeSet = new Set()
+      ;(checkinRows || []).forEach((row, idx) => {
+        const ts = row.created_at ? new Date(row.created_at).getTime() : 0
+        if (ts && ts >= cutoff) activeSet.add(row.user_id || row.id || `anon-${idx}`)
+      })
+      setVisitorStats({ activeCount: activeSet.size, totalCount: (checkinRows || []).length })
       setVenue(pageRow || { name: cleanName })
       setEvents(evRows || [])
       setLoading(false)
@@ -146,6 +158,22 @@ export default function VenueVisitShowcaseModal({
                     {venue.cost}
                   </span>
                 )}
+                <span
+                  className={`inline-flex items-center gap-1 text-[9px] font-extrabold uppercase tracking-widest px-2 py-0.5 rounded-full border ${
+                    visitorStats.activeCount > 0
+                      ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
+                      : 'bg-white/10 text-gray-300 border-white/15'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      visitorStats.activeCount > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-gray-400'
+                    }`}
+                  />
+                  <span>{visitorStats.activeCount} Active</span>
+                  <span className="text-white/35">·</span>
+                  <span className="text-gray-300">{visitorStats.totalCount.toLocaleString()} Visits</span>
+                </span>
               </div>
               <h2 className="text-3xl font-['Bebas_Neue'] text-white tracking-wider leading-tight mt-1 truncate">
                 {displayName}

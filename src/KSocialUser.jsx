@@ -1176,9 +1176,15 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
                                     </p>
                                     <button
                                         onClick={handleTapVote}
-                                        className="active:scale-95 mx-auto flex flex-col items-center justify-center bg-blue-600 text-white rounded-full w-32 h-32 border-4 border-white/20 shadow-[0_0_20px_rgba(59,130,246,0.5)]"
+                                        className="active:scale-95 mx-auto flex flex-col items-center justify-center bg-blue-600 text-white rounded-full border-[6px] border-white/20 shadow-[0_14px_38px_rgba(59,130,246,0.55)] select-none transition-transform"
+                                        style={{
+                                            width: 'min(260px, 72vw)',
+                                            height: 'min(260px, 72vw)',
+                                            touchAction: 'manipulation'
+                                        }}
                                     >
-                                        <span className="font-['Bebas_Neue'] text-3xl tracking-widest">TAP</span>
+                                        <span className="font-['Bebas_Neue'] text-6xl tracking-widest leading-none">TAP!</span>
+                                        <span className="text-3xl mt-1">{activeVoteIcon}</span>
                                     </button>
                                     <p className="text-white font-bold text-xs mt-3">
                                         You&apos;ve tapped <span className="text-blue-400 text-lg">{fullModeTaps}</span> times
@@ -1282,22 +1288,24 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
                                         </h2>
                                         <button
                                             onClick={handleTapVote}
-                                            className="active:scale-95 active:bg-[#d41c5f] flex flex-col items-center justify-center mt-4"
+                                            className="active:scale-95 active:bg-[#d41c5f] flex flex-col items-center justify-center mt-4 select-none transition-transform"
                                             style={{
-                                                width: '180px',
-                                                height: '180px',
+                                                width: 'min(340px, 82vw)',
+                                                height: 'min(340px, 82vw)',
                                                 borderRadius: '50%',
                                                 background: 'linear-gradient(135deg, #ff2d78, #b347ff)',
-                                                border: '4px solid rgba(255,255,255,0.1)',
+                                                border: '6px solid rgba(255,255,255,0.18)',
                                                 color: '#fff',
                                                 fontFamily: '"Bebas Neue", sans-serif',
-                                                fontSize: '42px',
-                                                letterSpacing: '4px',
+                                                fontSize: '64px',
+                                                letterSpacing: '5px',
+                                                lineHeight: 1.05,
                                                 touchAction: 'manipulation',
-                                                boxShadow: '0 10px 30px rgba(255, 45, 120, 0.5)'
+                                                boxShadow: '0 16px 46px rgba(255, 45, 120, 0.55)'
                                             }}
                                         >
-                                            TAP! {activeVoteIcon}
+                                            <span>TAP!</span>
+                                            <span className="text-5xl mt-1">{activeVoteIcon}</span>
                                         </button>
                                         <div className="mt-6 bg-black/50 px-6 py-2 rounded-2xl border border-[#ff2d78]/30 min-w-[150px]">
                                             <p className="text-[#ff2d78] text-3xl font-['Bebas_Neue'] tracking-widest">

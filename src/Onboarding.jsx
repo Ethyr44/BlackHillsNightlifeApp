@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { supabase } from './supabaseClient'
-import { awardLifestylePoints } from './utils'
+import { awardLifestylePoints, uploadMediaToBucket } from './utils'
 import {
     CURRENT_LEGAL_VERSION,
     LEGAL_DOCUMENTS,
@@ -41,6 +41,8 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
   const [fullName, setFullName] = useState('')
   const [username, setUsername] = useState('')
   const [zodiac, setZodiac] = useState('')
+  const [avatarFile, setAvatarFile] = useState(null)
+  const [avatarPreview, setAvatarPreview] = useState(null)
   
   const [prefEvents, setPrefEvents] = useState([])
   const [prefVenues, setPrefVenues] = useState([])
@@ -108,13 +110,13 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
       setSubStep(1) // Reset substep just in case
   }
 
-  // 🟢 NEW: Validation Routing for Step 4
+  // 🟢 NEW: Validation Routing for Step 4 -> Final Step 5 (Optional Profile Pic)
   const handleNextSubStep = () => {
       if (accountType === 'Venue') {
           if (subStep === 1 && (!venueData.name || !venueData.address || !venueData.phone)) return setErrorMsg("Please fill out all required fields (*).")
           if (subStep === 3 && venueData.styles.length < 2) return setErrorMsg("Please select at least 2 Venue Styles.")
           if (subStep === 4 && venueData.events.length < 2) return setErrorMsg("Please select at least 2 Event Types.")
-          if (subStep === 5) return finishOnboarding()
+          if (subStep === 5) { setErrorMsg(''); setStep(5); return }
           setErrorMsg(''); setSubStep(s => s + 1)
       } 
       else if (accountType === 'Performer') {
@@ -131,22 +133,33 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
           else if (subStep === 3) {
               const hasLink = Object.values(perfData.links).some(link => link.trim() !== '')
               if (!hasLink) return setErrorMsg("Please provide at least 1 link.")
-              return finishOnboarding()
+              setErrorMsg(''); setStep(5); return
           }
       }
       else if (accountType === 'Host') {
           if (subStep === 1 && (!hostData.name || !hostData.stageName || !hostData.city)) return setErrorMsg("Please fill out all required fields (*).")
           if (subStep === 2) {
               if (hostData.events.length < 1) return setErrorMsg("Please select at least 1 Event Type.")
-              return finishOnboarding()
+              setErrorMsg(''); setStep(5); return
           }
           setErrorMsg(''); setSubStep(s => s + 1)
       }
       else {
           // Regular & Singer (Preserved exactly as your logic dictated)
           if (prefGenres.length < 2) return setErrorMsg("Please select at least 2 genres.")
-          return finishOnboarding()
+          setErrorMsg(''); setStep(5); return
       }
+  }
+
+  const handleAvatarFileChange = (e) => {
+      const file = e.target.files?.[0]
+      if (!file) return
+      setErrorMsg('')
+      if (avatarPreview && avatarPreview.startsWith('blob:')) {
+          URL.revokeObjectURL(avatarPreview)
+      }
+      setAvatarFile(file)
+      setAvatarPreview(URL.createObjectURL(file))
   }
 
   const renderSpecializedOnboarding = () => {
@@ -294,14 +307,28 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
       )
   }
 
-  const finishOnboarding = async () => {
+  const finishOnboarding = async (skipAvatarUpload = false) => {
       setSaving(true)
+      setErrorMsg('')
       const finalUsername = username.trim()
       
       // 🟢 BUG 2 FIX: If 'forcedType' exists, they were already approved by an Admin.
       // Do not downgrade them back to pending!
       const requiresApproval = ['Venue', 'Performer', 'Host'].includes(accountType)
       const finalStatus = (requiresApproval && !forcedType) ? 'pending' : 'approved'
+
+      // Upload optional Profile Picture (Photo or Animated GIF) if provided
+      let uploadedProfilePic = null
+      if (!skipAvatarUpload && avatarFile) {
+          try {
+              const uploaded = await uploadMediaToBucket(supabase, 'avatars', avatarFile, `avatars/${session.user.id}`, 600)
+              uploadedProfilePic = uploaded.publicUrl
+          } catch (uploadErr) {
+              setErrorMsg(uploadErr?.message || 'Could not upload profile picture. You can try another file or tap Skip for Now.')
+              setSaving(false)
+              return
+          }
+      }
 
       // Package JSON Details + Legal Acceptance Record
       let detailsPayload = {}
@@ -310,8 +337,7 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
       if (accountType === 'Host') detailsPayload = { ...hostData }
       detailsPayload.legal_acceptance = buildLegalAcceptancePayload()
 
-      // Update Profile
-      const { error } = await supabase.from('profiles').update({
+      const updatePayload = {
           username: finalUsername,
           full_name: fullName.trim(),
           account_type: accountType,
@@ -322,7 +348,13 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
           pref_genres: prefGenres,
           details: detailsPayload, 
           onboarding_complete: true // 🟢 Reverted back to your original working DB column name
-      }).eq('id', session.user.id)
+      }
+      if (uploadedProfilePic) {
+          updatePayload.profile_pic = uploadedProfilePic
+      }
+
+      // Update Profile
+      const { error } = await supabase.from('profiles').update(updatePayload).eq('id', session.user.id)
 
       if (!error && typeof window !== 'undefined') {
           localStorage.setItem(`bhnl_legal_accepted_${session.user.id}`, CURRENT_LEGAL_VERSION)
@@ -417,7 +449,7 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
                     onClick={() => setStep(2)} 
                     className="w-full bg-blue-600 hover:bg-blue-500 disabled:bg-gray-800 disabled:text-gray-600 text-white py-4 rounded-xl font-bold uppercase tracking-widest transition-colors"
                 >
-                    {allLegalChecked ? 'Accept & Continue' : 'Check All 5 Boxes Above to Continue'}
+                    {allLegalChecked ? 'Accept & Continue' : `Check All ${REQUIRED_CONSENT_ITEMS.length} Boxes Above to Continue`}
                 </button>
 
                 {viewingLegalDocId && (
@@ -500,8 +532,94 @@ export default function Onboarding({ session, onComplete, forcedType = null }) {
                       disabled={saving}
                       className="flex-1 bg-blue-600 hover:bg-blue-500 disabled:bg-gray-800 text-white py-4 rounded-xl font-bold uppercase tracking-widest text-xs shadow-lg transition-colors"
                   >
-                      {saving ? 'Saving...' : (accountType === 'Regular' || accountType === 'Singer' || (accountType === 'Venue' && subStep === 5) || (accountType === 'Performer' && subStep === 3) || (accountType === 'Host' && subStep === 2)) ? 'Complete Profile' : 'Next'}
+                      {saving ? 'Saving...' : (accountType === 'Regular' || accountType === 'Singer' || (accountType === 'Venue' && subStep === 5) || (accountType === 'Performer' && subStep === 3) || (accountType === 'Host' && subStep === 2)) ? 'Next: Profile Photo →' : 'Next'}
                   </button>
+              </div>
+          </div>
+        )}
+
+        {/* STEP 5: OPTIONAL PROFILE PICTURE UPLOAD (FINAL STEP) */}
+        {step === 5 && (
+          <div className="bg-[#090812] border-2 border-blue-500/35 p-6 sm:p-8 rounded-3xl w-full max-w-md shadow-2xl animate-fade-in text-center space-y-6">
+              <div>
+                  <span className="inline-block px-3 py-1 rounded-full bg-blue-500/15 border border-blue-400/30 text-blue-300 text-[10px] font-bold uppercase tracking-widest mb-2">
+                      Final Step • Optional
+                  </span>
+                  <h2 className="text-3xl font-['Bebas_Neue'] text-white tracking-wider">
+                      Add a Profile Picture
+                  </h2>
+                  <p className="text-xs text-gray-400 mt-1">
+                      Upload a photo or animated GIF so friends and venues recognize you on the scene. You can always change or add one later!
+                  </p>
+              </div>
+
+              <div className="flex flex-col items-center gap-4">
+                  <div className="relative">
+                      <img
+                          src={avatarPreview || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(username || 'BHNL')}`}
+                          alt="Profile Preview"
+                          className="w-32 h-32 rounded-full object-cover border-4 border-blue-500/60 bg-black shadow-[0_0_25px_rgba(59,130,246,0.35)]"
+                      />
+                      {avatarPreview && (
+                          <button
+                              type="button"
+                              onClick={() => {
+                                  if (avatarPreview.startsWith('blob:')) URL.revokeObjectURL(avatarPreview)
+                                  setAvatarFile(null)
+                                  setAvatarPreview(null)
+                              }}
+                              title="Remove photo"
+                              className="absolute -top-1 -right-1 w-7 h-7 rounded-full bg-red-600 text-white text-xs font-bold border-2 border-[#090812] flex items-center justify-center"
+                          >
+                              ✕
+                          </button>
+                      )}
+                  </div>
+
+                  <label className="cursor-pointer px-5 py-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 text-xs font-bold uppercase tracking-widest text-blue-300 transition-all inline-flex items-center gap-2">
+                      <span>📷</span>
+                      <span>{avatarFile ? 'Change Photo / GIF' : 'Choose Photo or GIF'}</span>
+                      <input
+                          type="file"
+                          accept="image/*,image/gif,.gif"
+                          onChange={handleAvatarFileChange}
+                          className="hidden"
+                      />
+                  </label>
+              </div>
+
+              {errorMsg && (
+                  <p className="text-red-400 text-xs font-bold">{errorMsg}</p>
+              )}
+
+              <div className="space-y-2.5 pt-2">
+                  <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => finishOnboarding(false)}
+                      className="w-full py-4 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 disabled:opacity-50 text-white font-bold uppercase tracking-widest text-xs shadow-[0_0_20px_rgba(59,130,246,0.35)] transition-all"
+                  >
+                      {saving ? 'Completing Profile...' : avatarFile ? 'Upload Photo & Enter BHNL' : 'Complete Profile & Enter BHNL'}
+                  </button>
+
+                  <div className="flex gap-2">
+                      <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => setStep(4)}
+                          className="flex-1 py-3 rounded-xl border border-gray-800 text-gray-400 hover:text-white hover:bg-gray-900 text-[10px] font-bold uppercase tracking-widest transition-colors"
+                      >
+                          ← Back
+                      </button>
+                      <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => finishOnboarding(true)}
+                          className="flex-1 py-3 rounded-xl border border-gray-800 text-gray-400 hover:text-white hover:bg-gray-900 text-[10px] font-bold uppercase tracking-widest transition-colors"
+                      >
+                          Skip for Now
+                      </button>
+                  </div>
               </div>
           </div>
         )}

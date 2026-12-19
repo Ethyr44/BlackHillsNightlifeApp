@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from './supabaseClient'
 import NotificationsMenu from './NotificationsMenu'
+import { getBlockedUserIdsSet } from './utils'
 
 export default function GlobalHeader({
   currentUser,
@@ -79,7 +80,10 @@ export default function GlobalHeader({
         starts: (p.name || '').toLowerCase().startsWith(lowerQ) ? 0 : 1
       }))
 
-      const userItems = (profilesRes.data || []).map(u => ({
+      const blockedSet = getBlockedUserIdsSet(currentUser)
+      const userItems = (profilesRes.data || [])
+        .filter(u => !blockedSet.has(String(u.id)))
+        .map(u => ({
         id: `user-${u.id}`,
         label: u.username,
         sublabel: u.account_type || 'Member',

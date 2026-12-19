@@ -7,7 +7,8 @@ import {
   uploadMediaToBucket,
   extractMediaFromClipboardEvent,
   isReactionRecord,
-  parseReactionRecord
+  parseReactionRecord,
+  getBlockedUserIdsSet
 } from './utils'
 
 const FEED_CACHE_KEY = 'bhnl_mainfeed_cache_v1'
@@ -35,6 +36,17 @@ export default function MainFeed({ currentUser, onViewEntity }) {
   const [imagePreview, setImagePreview] = useState(null)
   const [isPosting, setIsPosting] = useState(false)
   const [composerFocused, setComposerFocused] = useState(false)
+  const [blockedIds, setBlockedIds] = useState(() => getBlockedUserIdsSet(currentUser))
+
+  useEffect(() => {
+    setBlockedIds(getBlockedUserIdsSet(currentUser))
+  }, [currentUser?.id, currentUser?.details])
+
+  useEffect(() => {
+    const onBlockedChange = () => setBlockedIds(getBlockedUserIdsSet(currentUser))
+    window.addEventListener('bhnl-blocked-users-changed', onBlockedChange)
+    return () => window.removeEventListener('bhnl-blocked-users-changed', onBlockedChange)
+  }, [currentUser])
 
   useEffect(() => { fetchLivingFeed() }, [page])
 
@@ -362,6 +374,7 @@ export default function MainFeed({ currentUser, onViewEntity }) {
           {feed.map(item => {
             if (!item?.data) return null
             if (item.type === 'post') {
+              if (blockedIds.has(String(item.data.author_id))) return null
               return <FeedPost key={item.id} item={item} currentUser={currentUser} onViewEntity={onViewEntity} />
             }
             if (item.type === 'event') {

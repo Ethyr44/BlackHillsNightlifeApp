@@ -186,23 +186,21 @@ export default function ProfileHeader({ profile, friendsCount, latestPost, onEdi
           </div>
 
           {/* Stats row */}
-          <div className="flex items-center gap-1 mb-6 w-full max-w-xs justify-center">
+          <div className="grid grid-cols-3 divide-x divide-white/[0.08] items-center mb-6 w-full max-w-xs">
             {statItems.map((s, i) => (
-              <div key={i} className="flex flex-col items-center gap-0.5 flex-1">
-                {i > 0 && (
-                  <div className="absolute w-px h-6 bg-white/[0.07]" style={{ position: 'relative' }} />
-                )}
+              <div key={i} className="flex items-center justify-center px-1">
                 <button
+                  type="button"
                   onClick={s.action || undefined}
                   disabled={!s.action}
-                  className={`flex flex-col items-center gap-0.5 px-3 py-2 rounded-xl transition-all w-full ${
+                  className={`flex flex-col items-center justify-center gap-1 py-2 px-2 rounded-xl transition-all w-full ${
                     s.action
                       ? 'hover:bg-white/[0.06] cursor-pointer active:scale-95'
                       : 'cursor-default'
                   }`}
                 >
                   <span
-                    className="text-2xl font-bold leading-none"
+                    className="text-2xl font-bold leading-none tabular-nums"
                     style={{
                       fontFamily: "'Plus Jakarta Sans', sans-serif",
                       color: i === 0 ? accentColor : i === 1 ? accentColor2 : accentColor3,
@@ -210,7 +208,7 @@ export default function ProfileHeader({ profile, friendsCount, latestPost, onEdi
                   >
                     {s.value}
                   </span>
-                  <span className="text-[9px] text-white/40 font-bold uppercase tracking-widest">
+                  <span className="text-[9px] text-white/40 font-bold uppercase tracking-widest leading-none">
                     {s.label}
                   </span>
                 </button>

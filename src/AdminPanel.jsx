@@ -10,10 +10,19 @@ import AdminConfig from './AdminConfig'
 import AdminTicker from './AdminTicker'
 import AdminDebug from './AdminDebug'
 import AdminUsers from './AdminUsers'
+import AdminModeration from './AdminModeration'
 
 export default function AdminPanel({ session, setSimulatedRole, setShowSplash, setTestOnboardingType }) {
   const [activeTab, setActiveTab] = useState('Shop')
   const [activeModal, setActiveModal] = useState(null) // 'categories', 'venues', 'events'
+  const [openReportCount, setOpenReportCount] = useState(0)
+
+  useEffect(() => {
+    supabase.from('system_config').select('page_visibility').eq('id', 1).maybeSingle().then(({ data }) => {
+      const list = Array.isArray(data?.page_visibility?.moderation_reports) ? data.page_visibility.moderation_reports : []
+      setOpenReportCount(list.filter(r => r.status === 'open').length)
+    })
+  }, [])
 
   return (
     <div className="p-4 mt-4 animate-fade-in pb-12">
@@ -26,16 +35,21 @@ export default function AdminPanel({ session, setSimulatedRole, setShowSplash, s
 
       {/* Tab Navigation */}
       <div className="flex bg-gray-900 border border-gray-800 rounded-xl p-1 mb-8 overflow-x-auto hide-scrollbar">
-        {['Shop', 'Economy', 'Social', 'App Text', 'Users', 'Visibility', 'Debug'].map(tab => (
+        {['Shop', 'Economy', 'Social', 'Reports', 'App Text', 'Users', 'Visibility', 'Debug'].map(tab => (
           <button 
             key={tab} onClick={() => setActiveTab(tab)}
-            className={`flex-1 py-3 px-6 rounded-lg text-xs font-bold uppercase tracking-widest transition-all whitespace-nowrap ${
+            className={`flex-1 py-3 px-6 rounded-lg text-xs font-bold uppercase tracking-widest transition-all whitespace-nowrap flex items-center justify-center gap-1.5 ${
                 activeTab === tab 
                 ? 'bg-blue-600/20 text-blue-400 border border-blue-500/30' 
                 : 'text-gray-500 hover:text-gray-300'
             }`}
           >
-            {tab}
+            <span>{tab}</span>
+            {tab === 'Reports' && openReportCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-red-600 text-white leading-none">
+                {openReportCount}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -44,6 +58,7 @@ export default function AdminPanel({ session, setSimulatedRole, setShowSplash, s
       {activeTab === 'Shop' && <AdminShop />}
       {activeTab === 'Economy' && <AdminEconomy />}
       {activeTab === 'Social' && <AdminSocial />}
+      {activeTab === 'Reports' && <AdminModeration onOpenCountChange={setOpenReportCount} />}
       {activeTab === 'App Text' && <AdminConfig />}
       {activeTab === 'Users' && <AdminUsers />}
       {activeTab === 'Visibility' && <AdminVisibility />}

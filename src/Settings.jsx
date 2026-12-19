@@ -6,6 +6,11 @@ import {
   LegalDocumentsViewer,
   hasUserAcceptedCurrentLegal
 } from './LegalAgreements'
+import {
+  getUserPrivacySettings,
+  getBlockedUsersList,
+  unblockUserOnProfile
+} from './utils'
 
 // Function helper to convert base64 VAPID key
 function urlBase64ToUint8Array(base64String) {
@@ -98,6 +103,47 @@ export default function Settings({ currentUser, setCurrentUser }) {
     }
     return 'dark'
   })
+
+  const [privacySettings, setPrivacySettings] = useState(() => getUserPrivacySettings(currentUser))
+  const [blockedUsers, setBlockedUsers] = useState(() => getBlockedUsersList(currentUser))
+
+  useEffect(() => {
+    setPrivacySettings(getUserPrivacySettings(currentUser))
+    setBlockedUsers(getBlockedUsersList(currentUser))
+  }, [currentUser?.id, currentUser?.details])
+
+  useEffect(() => {
+    const onBlockedChange = (e) => {
+      if (e?.detail?.blockedUsers) setBlockedUsers(e.detail.blockedUsers)
+    }
+    window.addEventListener('bhnl-blocked-users-changed', onBlockedChange)
+    return () => window.removeEventListener('bhnl-blocked-users-changed', onBlockedChange)
+  }, [])
+
+  const handlePrivacyToggle = async (key) => {
+    const nextPrivacy = { ...privacySettings, [key]: !privacySettings[key] }
+    setPrivacySettings(nextPrivacy)
+    if (!currentUser?.id) return
+
+    const { data: freshProf } = await supabase.from('profiles').select('details').eq('id', currentUser.id).maybeSingle()
+    const updatedDetails = { ...(freshProf?.details || currentUser?.details || {}), privacy: nextPrivacy }
+    await supabase.from('profiles').update({ details: updatedDetails }).eq('id', currentUser.id)
+    if (setCurrentUser) {
+      setCurrentUser({ ...currentUser, details: updatedDetails })
+    }
+  }
+
+  const handleUnblockUser = async (targetId) => {
+    const res = await unblockUserOnProfile(supabase, currentUser, targetId)
+    if (res.ok) {
+      setBlockedUsers(res.blockedUsers)
+      if (setCurrentUser && res.updatedDetails) {
+        setCurrentUser({ ...currentUser, details: res.updatedDetails })
+      }
+    } else {
+      alert(res.message || 'Could not unblock user.')
+    }
+  }
 
   const handleThemeModeChange = async (targetMode) => {
     const nextMode = targetMode === 'light' || targetMode === 'dark'
@@ -470,6 +516,75 @@ export default function Settings({ currentUser, setCurrentUser }) {
           label="Email Notifications"
           description="Receive an email copy whenever you get a new notification in the app."
         />
+      </Section>
+
+      {/* Privacy & Safety */}
+      <Section title="Privacy & Safety" accent="#f5557a">
+        <Toggle
+          id="privacy-private-profile"
+          checked={privacySettings.private_profile}
+          onChange={() => handlePrivacyToggle('private_profile')}
+          label="Private Profile"
+          description="Only connected friends can view your status, songbook, setlists, and profile details."
+        />
+        <Toggle
+          id="privacy-hide-full-name"
+          checked={privacySettings.hide_full_name}
+          onChange={() => handlePrivacyToggle('hide_full_name')}
+          label="Hide Real / Full Name"
+          description="Keep your real name hidden on your public profile (only your Stage Name is shown)."
+        />
+        <Toggle
+          id="privacy-hide-checkin"
+          checked={privacySettings.hide_checkin_status}
+          onChange={() => handlePrivacyToggle('hide_checkin_status')}
+          label="Hide Live Check-In & Public Visit Posts"
+          description="Hide your Current Check-In badge and stop auto-posting venue visits to the Public Feed (you still earn L$)."
+        />
+
+        {/* Blocked Users List */}
+        <div
+          className="p-4 rounded-xl space-y-2.5"
+          style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)' }}
+        >
+          <div className="flex items-center justify-between">
+            <p className="text-sm font-semibold text-white/80" style={{ fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+              Blocked Users ({blockedUsers.length})
+            </p>
+            <span className="text-[10px] uppercase tracking-wider text-white/35 font-semibold">
+              Hidden from Feed &amp; Comments
+            </span>
+          </div>
+
+          {blockedUsers.length === 0 ? (
+            <p className="text-[11px] text-white/35 italic">You have not blocked any users.</p>
+          ) : (
+            <div className="space-y-2">
+              {blockedUsers.map(u => (
+                <div
+                  key={u.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/40 border border-white/10"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-white truncate">{u.username || 'User'}</p>
+                    {u.blocked_at && (
+                      <p className="text-[10px] text-white/35">
+                        Blocked {new Date(u.blocked_at).toLocaleDateString()}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleUnblockUser(u.id)}
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-emerald-600/30 border border-white/15 hover:border-emerald-400/40 text-[10px] font-bold uppercase tracking-wider text-white transition-colors"
+                  >
+                    Unblock
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </Section>
 
       {/* Legal, Privacy & User Agreements */}

@@ -25,6 +25,9 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
     const [manualName, setManualName] = useState('')
     const [manualSong, setManualSong] = useState('')
     const [manualArtist, setManualArtist] = useState('')
+    const [manualKeyShift, setManualKeyShift] = useState(0)
+    const [manualDuetPartner, setManualDuetPartner] = useState('')
+    const [manualHostNote, setManualHostNote] = useState('')
 
     const [officialVenues, setOfficialVenues] = useState([])
     const [officialAgencies] = useState(['Independent', 'Black Hills Nightlife', 'Dakota Entertainment'])
@@ -33,6 +36,8 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
     const [stageName, setStageName] = useState(currentUser?.username || '')
     const [agencyName, setAgencyName] = useState('Independent')
     const [venueName, setVenueName] = useState('')
+    const [useCustomVenue, setUseCustomVenue] = useState(false)
+    const [customVenueName, setCustomVenueName] = useState('')
     const [sessionType, setSessionType] = useState(
         mode?.toLowerCase() === 'league' ? 'League' : mode?.toLowerCase() === 'crawl' ? 'Crawl' : 'Casual'
     )
@@ -131,7 +136,10 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
 
     const initializeSession = async () => {
         const isCasual = sessionType === 'Casual'
-        if (!isCasual && !venueName) return toast.error('You must select an official Venue.')
+        const resolvedVenue = useCustomVenue ? customVenueName.trim() : venueName.trim()
+        if (!isCasual && !resolvedVenue) {
+            return toast.error(useCustomVenue ? 'Enter a Custom Venue name.' : 'You must select a Venue (or use Custom Venue).')
+        }
         if (!isCasual && !agencyName) return toast.error('You must select an Agency.')
 
         setIsLoading(true)
@@ -139,7 +147,7 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
         const effectiveTitle = (sessionTitle || '').trim() || (isCasual ? 'Casual KSocial Stage' : 'KSocial LIVE!')
         const effectiveHost = (stageName || '').trim() || currentUser?.username || 'Casual Host'
         const effectiveAgency = (agencyName || '').trim() || (isCasual ? 'Casual / Independent' : 'Independent')
-        const effectiveVenue = (venueName || '').trim() || (isCasual ? 'Casual Session (Anywhere)' : '')
+        const effectiveVenue = resolvedVenue || (isCasual ? 'Casual Session (Anywhere)' : '')
 
         // If launching in Crawl mode, look up the active tournament so this stage docks into KCrawlManager
         let activeTournamentId = null
@@ -179,8 +187,8 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
         else if (data) {
             setActiveSession(data)
             setView('dashboard')
-            // Only publish a public venue event if an official venue was chosen
-            if (venueName && venueName.trim()) {
+            // Only publish a public venue event if an official directory venue was chosen (not custom/test venues)
+            if (!useCustomVenue && venueName && venueName.trim()) {
                 await supabase.from('events').insert([
                     {
                         title: effectiveTitle,
@@ -265,7 +273,14 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
             song_title: manualSong,
             song_artist: manualArtist || 'Unknown Artist',
             setlist: withSingerRotationOrder(
-                [{ id: 'manual-entry', title: manualSong, artist: manualArtist || 'Unknown Artist' }],
+                [{
+                    id: 'manual-entry',
+                    title: manualSong,
+                    artist: manualArtist || 'Unknown Artist',
+                    key_shift: Number(manualKeyShift || 0),
+                    duet_partner: manualDuetPartner.trim(),
+                    host_note: manualHostNote.trim()
+                }],
                 Date.now()
             ),
             status: 'queued',
@@ -285,6 +300,9 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
         setManualName('')
         setManualSong('')
         setManualArtist('')
+        setManualKeyShift(0)
+        setManualDuetPartner('')
+        setManualHostNote('')
         setShowAddSingerModal(false)
         triggerGlobalSync(true)
         toast.success('Walk-up added to rotation!')
@@ -525,23 +543,42 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
                             </select>
                         </div>
                         <div>
-                            <label className="text-[10px] text-gray-500 font-bold uppercase block mb-1">
-                                Venue {isCasual && <span className="text-gray-600">(Optional)</span>}
-                            </label>
-                            <select
-                                value={venueName}
-                                onChange={e => setVenueName(e.target.value)}
-                                className="w-full bg-black border border-gray-700 text-white p-3 rounded-lg outline-none focus:border-blue-500"
-                            >
-                                {isCasual ? (
-                                    <option value="">No Venue (Anywhere)</option>
-                                ) : (
-                                    <option value="" disabled>Select Venue</option>
-                                )}
-                                {officialVenues.map(v => (
-                                    <option key={v} value={v}>{v}</option>
-                                ))}
-                            </select>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                                <label className="text-[10px] text-gray-500 font-bold uppercase block">
+                                    Venue {isCasual && <span className="text-gray-600">(Opt.)</span>}
+                                </label>
+                                <button
+                                    type="button"
+                                    onClick={() => setUseCustomVenue(v => !v)}
+                                    className="text-[9px] font-bold uppercase tracking-wider text-cyan-400 hover:text-cyan-300"
+                                >
+                                    {useCustomVenue ? '← Official' : '+ Custom'}
+                                </button>
+                            </div>
+                            {useCustomVenue ? (
+                                <input
+                                    type="text"
+                                    value={customVenueName}
+                                    onChange={e => setCustomVenueName(e.target.value)}
+                                    placeholder="Custom Venue Name"
+                                    className="w-full bg-black border border-cyan-500/50 text-white p-3 rounded-lg text-sm outline-none focus:border-cyan-400"
+                                />
+                            ) : (
+                                <select
+                                    value={venueName}
+                                    onChange={e => setVenueName(e.target.value)}
+                                    className="w-full bg-black border border-gray-700 text-white p-3 rounded-lg outline-none focus:border-blue-500"
+                                >
+                                    {isCasual ? (
+                                        <option value="">No Venue (Anywhere)</option>
+                                    ) : (
+                                        <option value="" disabled>Select Venue</option>
+                                    )}
+                                    {officialVenues.map(v => (
+                                        <option key={v} value={v}>{v}</option>
+                                    ))}
+                                </select>
+                            )}
                         </div>
                     </div>
 
@@ -669,16 +706,40 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
                         <h4 className="text-yellow-500 font-bold uppercase tracking-widest text-[10px] mb-3">
                             Pending Contenders ({pendingSingers.length})
                         </h4>
-                        {pendingSingers.map(ps => (
+                        {pendingSingers.map(ps => {
+                            const psFirst = ps.setlist?.[0] || {}
+                            const psKey = Number(psFirst.key_shift || 0)
+                            const psDuet = String(psFirst.duet_partner || '').trim()
+                            const psNote = String(psFirst.host_note || '').trim()
+                            return (
                             <div
                                 key={ps.id}
                                 className="flex flex-col sm:flex-row justify-between items-start sm:items-center bg-black border border-yellow-900/50 p-3 rounded-xl mb-2 gap-3"
                             >
-                                <div>
+                                <div className="min-w-0 flex-1">
                                     <p className="text-white font-bold text-sm">{ps.singer_name}</p>
-                                    <p className="text-[10px] text-gray-400 uppercase tracking-widest truncate max-w-[200px]">
+                                    <p className="text-[10px] text-gray-400 uppercase tracking-widest truncate max-w-[260px]">
                                         <span className="text-gray-200">{ps.setlist?.length || 1} Songs</span> • Starts w/ {ps.song_title}
                                     </p>
+                                    {(psKey !== 0 || psDuet || psNote) && (
+                                        <div className="flex flex-wrap gap-1.5 mt-1.5">
+                                            {psKey !== 0 && (
+                                                <span className="text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                                                    🎹 Key {psKey > 0 ? `+${psKey}` : psKey}
+                                                </span>
+                                            )}
+                                            {psDuet && (
+                                                <span className="text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-pink-500/20 text-pink-300 border border-pink-500/40">
+                                                    👥 Duet w/ {psDuet}
+                                                </span>
+                                            )}
+                                            {psNote && (
+                                                <span className="text-[10px] text-cyan-200 bg-cyan-950/60 border border-cyan-500/35 px-2 py-0.5 rounded">
+                                                    📝 {psNote}
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                                 <div className="flex gap-2 w-full sm:w-auto">
                                     <button
@@ -695,7 +756,7 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
                                     </button>
                                 </div>
                             </div>
-                        ))}
+                        )})}
                     </div>
                 )}
 
@@ -808,21 +869,46 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
                                                     {singer.song_artist ? ` — ${singer.song_artist}` : ''}
                                                 </p>
 
-                                                <div className="mt-1.5 flex flex-wrap gap-2">
-                                                    <span className="text-gray-500 text-[9px] font-bold uppercase border border-gray-700 bg-black px-2 py-0.5 rounded">
-                                                        Prev Score: {singer.previous_score || 0}
-                                                    </span>
-                                                    {singer.status === 'standby' && (
-                                                        <span className="text-yellow-400 text-[9px] font-bold uppercase border border-yellow-500/40 bg-yellow-500/15 px-2 py-0.5 rounded">
-                                                            ON DECK
-                                                        </span>
-                                                    )}
-                                                    {singer.status === 'singing' && (
-                                                        <span className="text-[#ff2d78] text-[9px] font-bold uppercase animate-pulse border border-[#ff2d78]/30 bg-[#ff2d78]/20 px-2 py-0.5 rounded">
-                                                            ON STAGE
-                                                        </span>
-                                                    )}
-                                                </div>
+                                                {(() => {
+                                                    const activeSongMeta = singer.setlist?.[0] || {}
+                                                    const kShift = Number(activeSongMeta.key_shift || 0)
+                                                    const duet = String(activeSongMeta.duet_partner || '').trim()
+                                                    const note = String(activeSongMeta.host_note || '').trim()
+                                                    return (
+                                                        <>
+                                                            <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                                                <span className="text-gray-500 text-[9px] font-bold uppercase border border-gray-700 bg-black px-2 py-0.5 rounded">
+                                                                    Prev Score: {singer.previous_score || 0}
+                                                                </span>
+                                                                {kShift !== 0 && (
+                                                                    <span className="text-amber-300 text-[9px] font-extrabold uppercase border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 rounded">
+                                                                        🎹 Key {kShift > 0 ? `+${kShift}` : kShift}
+                                                                    </span>
+                                                                )}
+                                                                {duet && (
+                                                                    <span className="text-pink-300 text-[9px] font-extrabold uppercase border border-pink-500/40 bg-pink-500/15 px-2 py-0.5 rounded">
+                                                                        👥 w/ {duet}
+                                                                    </span>
+                                                                )}
+                                                                {singer.status === 'standby' && (
+                                                                    <span className="text-yellow-400 text-[9px] font-bold uppercase border border-yellow-500/40 bg-yellow-500/15 px-2 py-0.5 rounded">
+                                                                        ON DECK
+                                                                    </span>
+                                                                )}
+                                                                {singer.status === 'singing' && (
+                                                                    <span className="text-[#ff2d78] text-[9px] font-bold uppercase animate-pulse border border-[#ff2d78]/30 bg-[#ff2d78]/20 px-2 py-0.5 rounded">
+                                                                        ON STAGE
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            {note && (
+                                                                <p className="mt-1.5 text-[11px] text-cyan-200 bg-cyan-950/50 border border-cyan-500/30 rounded-lg px-2.5 py-1 whitespace-normal break-words">
+                                                                    📝 <span className="font-bold uppercase text-[9px] text-cyan-400">Host Note:</span> {note}
+                                                                </p>
+                                                            )}
+                                                        </>
+                                                    )
+                                                })()}
                                             </div>
                                         </div>
 
@@ -1005,6 +1091,25 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
                                         <p className="text-[9px] text-gray-500 uppercase tracking-widest font-bold truncate">
                                             {song.artist}
                                         </p>
+                                        {(Number(song.key_shift || 0) !== 0 || song.duet_partner || song.host_note) && (
+                                            <div className="flex flex-wrap gap-1 mt-1">
+                                                {Number(song.key_shift || 0) !== 0 && (
+                                                    <span className="text-[8px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                                                        🎹 Key {song.key_shift > 0 ? `+${song.key_shift}` : song.key_shift}
+                                                    </span>
+                                                )}
+                                                {song.duet_partner && (
+                                                    <span className="text-[8px] font-bold uppercase px-1.5 py-0.5 rounded bg-pink-500/20 text-pink-300 border border-pink-500/35">
+                                                        👥 w/ {song.duet_partner}
+                                                    </span>
+                                                )}
+                                                {song.host_note && (
+                                                    <span className="text-[9px] text-cyan-200 bg-cyan-950/60 border border-cyan-500/30 px-1.5 py-0.5 rounded">
+                                                        📝 {song.host_note}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        )}
                                     </div>
                                     {i === 0 ? (
                                         <span className="text-[9px] font-bold uppercase tracking-widest px-2 py-1 rounded bg-[#00f5ff]/20 text-[#00f5ff] flex-shrink-0">
@@ -1121,6 +1226,52 @@ export default function KSocialHost({ currentUser, mode, onExit }) {
                                     onChange={e => setManualArtist(e.target.value)}
                                     className="w-full bg-black border border-gray-700 text-white rounded-xl p-3 outline-none focus:border-purple-500"
                                     placeholder="e.g. Neil Diamond"
+                                />
+                            </div>
+                            <div className="grid grid-cols-2 gap-2.5">
+                                <div>
+                                    <label className="text-[10px] text-gray-500 font-bold uppercase tracking-widest mb-1 block">
+                                        Key Shift ({manualKeyShift === 0 ? 'Orig' : manualKeyShift > 0 ? `+${manualKeyShift}` : manualKeyShift})
+                                    </label>
+                                    <div className="flex items-center gap-1.5">
+                                        <button
+                                            type="button"
+                                            onClick={() => setManualKeyShift(k => Math.max(-6, k - 1))}
+                                            className="w-9 h-10 rounded-xl bg-black border border-gray-700 text-white font-bold"
+                                        >
+                                            −
+                                        </button>
+                                        <span className="flex-1 text-center text-xs font-extrabold text-amber-300">
+                                            {manualKeyShift === 0 ? '0' : manualKeyShift > 0 ? `+${manualKeyShift}` : manualKeyShift}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setManualKeyShift(k => Math.min(6, k + 1))}
+                                            className="w-9 h-10 rounded-xl bg-black border border-gray-700 text-white font-bold"
+                                        >
+                                            +
+                                        </button>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label className="text-[10px] text-gray-500 font-bold uppercase tracking-widest mb-1 block">Duet Partner</label>
+                                    <input
+                                        type="text"
+                                        value={manualDuetPartner}
+                                        onChange={e => setManualDuetPartner(e.target.value)}
+                                        className="w-full bg-black border border-gray-700 text-white rounded-xl p-2.5 text-xs outline-none focus:border-pink-500"
+                                        placeholder="Optional"
+                                    />
+                                </div>
+                            </div>
+                            <div>
+                                <label className="text-[10px] text-gray-500 font-bold uppercase tracking-widest mb-1 block">Note to Host (Optional)</label>
+                                <input
+                                    type="text"
+                                    value={manualHostNote}
+                                    onChange={e => setManualHostNote(e.target.value)}
+                                    className="w-full bg-black border border-gray-700 text-white rounded-xl p-3 text-xs outline-none focus:border-cyan-500"
+                                    placeholder="e.g. Needs extra mic, skip intro..."
                                 />
                             </div>
 

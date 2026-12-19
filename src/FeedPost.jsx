@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from './supabaseClient'
 import { toast } from './GlobalToast'
+import ReportModal from './ReportModal'
 import {
   SOCIAL_REACTIONS,
   uploadMediaToBucket,
@@ -8,7 +9,8 @@ import {
   isDirectImageOrGifUrl,
   isReactionRecord,
   parseReactionRecord,
-  parseCommentMediaAndText
+  parseCommentMediaAndText,
+  getBlockedUserIdsSet
 } from './utils'
 
 const LinkPreview = ({ url }) => {
@@ -158,6 +160,18 @@ function groupReactionRows(rows, currentUserId) {
 
 export default function FeedPost({ item, currentUser, onViewEntity }) {
   const [liked, setLiked] = useState(() => Boolean(item?.data?.initialLiked))
+  const [reportTarget, setReportTarget] = useState(null) // { targetType, targetId, targetAuthorId, targetAuthorName, contentExcerpt }
+  const [blockedIds, setBlockedIds] = useState(() => getBlockedUserIdsSet(currentUser))
+
+  useEffect(() => {
+    setBlockedIds(getBlockedUserIdsSet(currentUser))
+  }, [currentUser?.id, currentUser?.details])
+
+  useEffect(() => {
+    const onBlockedChange = () => setBlockedIds(getBlockedUserIdsSet(currentUser))
+    window.addEventListener('bhnl-blocked-users-changed', onBlockedChange)
+    return () => window.removeEventListener('bhnl-blocked-users-changed', onBlockedChange)
+  }, [currentUser])
   const [likeCount, setLikeCount] = useState(() => item?.data?.initialLikeCount ?? 0)
   const [showComments, setShowComments] = useState(false)
   const [comments, setComments] = useState([])
@@ -561,16 +575,37 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
           </div>
         </button>
 
-        {canDelete && (
-          <button
-            onClick={handleDelete}
-            className="w-7 h-7 rounded-lg flex items-center justify-center text-xs transition-all duration-150 hover:bg-red-500/20"
-            style={{ color: 'rgba(255,255,255,0.3)' }}
-            title="Delete Post"
-          >
-            ✕
-          </button>
-        )}
+        <div className="flex items-center gap-1">
+          {currentUser?.id && String(item.data.author_id) !== String(currentUser.id) && (
+            <button
+              type="button"
+              onClick={() =>
+                setReportTarget({
+                  targetType: 'post',
+                  targetId: item.data.id,
+                  targetAuthorId: item.data.author_id,
+                  targetAuthorName: item.data.username,
+                  contentExcerpt: item.data.content || '[Media Post]'
+                })
+              }
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-xs transition-all duration-150 hover:bg-red-500/15"
+              style={{ color: 'rgba(255,255,255,0.3)' }}
+              title="Report or Block"
+            >
+              🚩
+            </button>
+          )}
+          {canDelete && (
+            <button
+              onClick={handleDelete}
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-xs transition-all duration-150 hover:bg-red-500/20"
+              style={{ color: 'rgba(255,255,255,0.3)' }}
+              title="Delete Post"
+            >
+              ✕
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Post Content */}
@@ -684,7 +719,7 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
           style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}
         >
           <div className="pt-3 space-y-3">
-            {comments.map(c => {
+            {comments.filter(c => !blockedIds.has(String(c.user_id))).map(c => {
               const { cleanText, mediaUrl } = parseCommentMediaAndText(c)
               const cRows = commentReactionRows.filter(r => String(r.reply_to_id) === String(c.id))
               const grouped = groupReactionRows(cRows, currentUser?.id)
@@ -799,6 +834,25 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
                       >
                         Reply
                       </button>
+
+                      {currentUser?.id && String(c.user_id) !== String(currentUser.id) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReportTarget({
+                              targetType: 'comment',
+                              targetId: c.id,
+                              targetAuthorId: c.user_id,
+                              targetAuthorName: c.profiles?.username || 'User',
+                              contentExcerpt: cleanText || '[Media Comment]'
+                            })
+                          }
+                          className="text-[9px] font-bold uppercase tracking-wider transition-colors hover:text-red-400"
+                          style={{ color: 'rgba(255,255,255,0.3)' }}
+                        >
+                          Report
+                        </button>
+                      )}
 
                       {/* Inline Comment Reaction Picker */}
                       {openPickerTarget === c.id && (
@@ -968,6 +1022,19 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
             </div>
           </form>
         </div>
+      )}
+
+      {reportTarget && (
+        <ReportModal
+          currentUser={currentUser}
+          targetType={reportTarget.targetType}
+          targetId={reportTarget.targetId}
+          targetAuthorId={reportTarget.targetAuthorId}
+          targetAuthorName={reportTarget.targetAuthorName}
+          contentExcerpt={reportTarget.contentExcerpt}
+          onClose={() => setReportTarget(null)}
+          onUserBlocked={() => setBlockedIds(getBlockedUserIdsSet(currentUser))}
+        />
       )}
     </article>
   )

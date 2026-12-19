@@ -9,7 +9,7 @@ import { GlobalToast } from './GlobalToast'
 import GlobalHeader from './GlobalHeader'
 import BottomNav from './BottomNav'
 import BackgroundManager from './BackgroundManager'
-import { awardLifestylePoints, getTodayBlackHillsKey, getBlackHillsDayStartUtcIso, redeemReceiptCode, recordVenueVisit } from './utils'
+import { awardLifestylePoints, getTodayBlackHillsKey, getBlackHillsDayStartUtcIso, redeemReceiptCode, recordVenueVisit, getBlockedUserIdsSet } from './utils'
 import LegalAgreementGate, { hasUserAcceptedCurrentLegal } from './LegalAgreements'
 
 // 🟢 NEW: Direct Code Splitting for the flattened navigation & overlays
@@ -182,8 +182,17 @@ function MainApp() {
               showReward(e.detail.title, e.detail.points)
           }
       }
+      const handleBlockedChange = (e) => {
+          if (e?.detail?.updatedDetails) {
+              setCurrentUser(prev => prev ? { ...prev, details: e.detail.updatedDetails } : prev)
+          }
+      }
       window.addEventListener('bhnl-reward-earned', handleRewardEvent)
-      return () => window.removeEventListener('bhnl-reward-earned', handleRewardEvent)
+      window.addEventListener('bhnl-blocked-users-changed', handleBlockedChange)
+      return () => {
+          window.removeEventListener('bhnl-reward-earned', handleRewardEvent)
+          window.removeEventListener('bhnl-blocked-users-changed', handleBlockedChange)
+      }
   }, [])
 
   const sessionUserId = session?.user?.id || null;
@@ -562,8 +571,11 @@ function MainApp() {
       const { data: profiles } = await supabase.from('profiles')
           .select('*')
           .ilike('username', query)
-      
-      setSearchResults({ pages: pages || [], profiles: profiles || [] })
+
+      const blockedSet = getBlockedUserIdsSet(currentUser)
+      const visibleProfiles = (profiles || []).filter(p => !blockedSet.has(String(p.id)))
+
+      setSearchResults({ pages: pages || [], profiles: visibleProfiles })
       setSearchParams({ tab: 'Search' })
     }
   }
@@ -769,8 +781,12 @@ function MainApp() {
       const isEvent = typeStr.includes('event') || titleStr.includes('event');
       const isLpReward = titleStr.includes('l$') || contentStr.includes('l$');
 
-      // 0a. GeoGifts Respawned / Claimed -> Navigate straight to the Live Map
-      if (isGeoGift) {
+      // 0a. Admin Content Reports -> Navigate straight to Admin Dashboard
+      if (titleStr.includes('content report') && effectiveUser?.account_type === 'Admin') {
+          setSearchParams({ tab: 'Admin Dashboard' });
+      }
+      // 0b. GeoGifts Respawned / Claimed -> Navigate straight to the Live Map
+      else if (isGeoGift) {
           setSearchParams({ tab: 'Map' });
       }
       // 0b. Community Board Updates -> Navigate directly to the Community Board post

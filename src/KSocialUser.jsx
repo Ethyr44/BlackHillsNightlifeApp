@@ -49,6 +49,37 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
     const [ksocialSongMenu, setKsocialSongMenu] = useState(null) // { song, setlistContext }
     const setlistTouchRef = useRef(null)
 
+    // Per-song Key Shift (-6..+6), Duet Partner, and Note to Host
+    const [selectedSlipIdx, setSelectedSlipIdx] = useState(0)
+    const [songSlipMeta, setSongSlipMeta] = useState(() => {
+        try {
+            const raw = localStorage.getItem(`bhnl_song_slip_prefs_${currentUser?.id || 'guest'}`)
+            return raw ? JSON.parse(raw) : {}
+        } catch {
+            return {}
+        }
+    })
+
+    const updateSongSlipMeta = (songId, patch) => {
+        if (!songId) return
+        setSongSlipMeta(prev => {
+            const next = {
+                ...prev,
+                [songId]: {
+                    key_shift: 0,
+                    duet_partner: '',
+                    host_note: '',
+                    ...(prev[songId] || {}),
+                    ...patch
+                }
+            }
+            try {
+                localStorage.setItem(`bhnl_song_slip_prefs_${currentUser?.id || 'guest'}`, JSON.stringify(next))
+            } catch {}
+            return next
+        })
+    }
+
     const userSetlist = activeSide === 'B' ? sideBSongs : sideASongs
     const [searchQuery, setSearchQuery] = useState('')
     const [songResults, setSongResults] = useState([])
@@ -364,16 +395,27 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
     const submitQueueToHost = async () => {
         if (userSetlist.length === 0) return toast.error(`Your Side ${activeSide} setlist is empty!`)
 
+        // Attach Key Shift, Duet Partner & Note to Host onto every song in the submitted setlist
+        const enrichedSetlist = userSetlist.map(song => {
+            const meta = songSlipMeta[song.id] || {}
+            return {
+                ...song,
+                key_shift: Number(meta.key_shift || 0),
+                duet_partner: String(meta.duet_partner || '').trim(),
+                host_note: String(meta.host_note || '').trim()
+            }
+        })
+
         if (myEntry) {
             // Update active stage entry in-place while preserving rotation position!
             const preservedOrder = getSingerRotationOrder(myEntry, 0)
-            const stampedSetlist = withSingerRotationOrder(userSetlist, preservedOrder)
+            const stampedSetlist = withSingerRotationOrder(enrichedSetlist, preservedOrder)
             const { error } = await supabase
                 .from('session_singers')
                 .update({
-                    song_id: userSetlist[0].id,
-                    song_title: userSetlist[0].title,
-                    song_artist: userSetlist[0].artist,
+                    song_id: enrichedSetlist[0].id,
+                    song_title: enrichedSetlist[0].title,
+                    song_artist: enrichedSetlist[0].artist,
                     setlist: stampedSetlist
                 })
                 .eq('id', myEntry.id)
@@ -395,10 +437,10 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
             session_id: sessionId,
             user_id: currentUser.id,
             singer_name: currentUser.username || tempStageName,
-            song_id: userSetlist[0].id,
-            song_title: userSetlist[0].title,
-            song_artist: userSetlist[0].artist,
-            setlist: withSingerRotationOrder(userSetlist, Date.now()),
+            song_id: enrichedSetlist[0].id,
+            song_title: enrichedSetlist[0].title,
+            song_artist: enrichedSetlist[0].artist,
+            setlist: withSingerRotationOrder(enrichedSetlist, Date.now()),
             status: 'pending'
         }
         await supabase.from('session_singers').insert([payload])
@@ -731,38 +773,172 @@ export default function KSocialUser({ currentUser, sessionId, onExit }) {
                             No songs added to Side {activeSide} yet. Swipe left/right to flip sides.
                         </p>
                     ) : (
-                        userSetlist.map((song, i) => (
-                            <div
-                                key={`${song.id}-${i}`}
-                                className="flex justify-between items-center bg-black p-3 rounded-xl border border-gray-800 gap-2"
-                            >
-                                <div className="truncate pr-2 min-w-0">
-                                    <h4 className="text-white font-bold text-sm truncate">
-                                        {i + 1}. {song.title}
-                                    </h4>
-                                    <p className="text-[9px] text-gray-500 uppercase font-bold truncate">{song.artist}</p>
+                        userSetlist.map((song, i) => {
+                            const meta = songSlipMeta[song.id] || {}
+                            const keyShift = Number(meta.key_shift || 0)
+                            const duetPartner = String(meta.duet_partner || '').trim()
+                            const hostNote = String(meta.host_note || '').trim()
+                            const isSelectedSlip = Math.min(selectedSlipIdx, Math.max(0, userSetlist.length - 1)) === i
+                            return (
+                                <div
+                                    key={`${song.id}-${i}`}
+                                    onClick={() => setSelectedSlipIdx(i)}
+                                    className={`flex justify-between items-center bg-black p-3 rounded-xl border gap-2 cursor-pointer transition-all ${
+                                        isSelectedSlip
+                                            ? 'border-cyan-500/60 shadow-[0_0_12px_rgba(34,212,200,0.15)]'
+                                            : 'border-gray-800 hover:border-gray-700'
+                                    }`}
+                                >
+                                    <div className="truncate pr-2 min-w-0 flex-1">
+                                        <h4 className="text-white font-bold text-sm truncate">
+                                            {i + 1}. {song.title}
+                                        </h4>
+                                        <p className="text-[9px] text-gray-500 uppercase font-bold truncate">{song.artist}</p>
+                                        {(keyShift !== 0 || duetPartner || hostNote) && (
+                                            <div className="flex flex-wrap gap-1 mt-1.5">
+                                                {keyShift !== 0 && (
+                                                    <span className="text-[8px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                                        🎹 Key {keyShift > 0 ? `+${keyShift}` : keyShift}
+                                                    </span>
+                                                )}
+                                                {duetPartner && (
+                                                    <span className="text-[8px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-pink-500/15 text-pink-300 border border-pink-500/30 truncate max-w-[140px]">
+                                                        👥 w/ {duetPartner}
+                                                    </span>
+                                                )}
+                                                {hostNote && (
+                                                    <span className="text-[8px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                                                        📝 Note
+                                                    </span>
+                                                )}
+                                            </div>
+                                        )}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 flex-shrink-0" onClick={e => e.stopPropagation()}>
+                                        {!isGuest && currentUser?.id ? (
+                                            <SongKebabButton
+                                                onClick={() =>
+                                                    setKsocialSongMenu({
+                                                        song,
+                                                        setlistContext: { side: activeSide, index: i }
+                                                    })
+                                                }
+                                            />
+                                        ) : (
+                                            <button
+                                                onClick={() => removeFromSetlist(i)}
+                                                className="w-8 h-8 rounded bg-red-900/20 text-red-500 flex items-center justify-center flex-shrink-0"
+                                            >
+                                                ✕
+                                            </button>
+                                        )}
+                                    </div>
                                 </div>
-                                {!isGuest && currentUser?.id ? (
-                                    <SongKebabButton
-                                        onClick={() =>
-                                            setKsocialSongMenu({
-                                                song,
-                                                setlistContext: { side: activeSide, index: i }
-                                            })
-                                        }
-                                    />
-                                ) : (
+                            )
+                        })
+                    )}
+                </div>
+
+                {/* Key Shift, Duet Partner & Note to Host Panel */}
+                {userSetlist.length > 0 && (() => {
+                    const safeIdx = Math.min(selectedSlipIdx, userSetlist.length - 1)
+                    const activeSong = userSetlist[safeIdx]
+                    const meta = songSlipMeta[activeSong.id] || {}
+                    const keyShift = Number(meta.key_shift || 0)
+                    const duetPartner = meta.duet_partner || ''
+                    const hostNote = meta.host_note || ''
+
+                    return (
+                        <div className="mb-6 bg-[#090812] border border-cyan-500/30 rounded-2xl p-4 space-y-4">
+                            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2.5">
+                                <div className="min-w-0">
+                                    <span className="text-[9px] font-bold uppercase tracking-widest text-cyan-400 block">
+                                        🎛️ Song Slip Options · Track #{safeIdx + 1}
+                                    </span>
+                                    <p className="text-xs font-bold text-white truncate">{activeSong.title}</p>
+                                </div>
+                                {keyShift !== 0 && (
                                     <button
-                                        onClick={() => removeFromSetlist(i)}
-                                        className="w-8 h-8 rounded bg-red-900/20 text-red-500 flex items-center justify-center flex-shrink-0"
+                                        type="button"
+                                        onClick={() => updateSongSlipMeta(activeSong.id, { key_shift: 0 })}
+                                        className="text-[9px] font-bold uppercase tracking-widest px-2 py-1 rounded-lg bg-white/10 text-gray-300 hover:text-white flex-shrink-0"
                                     >
-                                        ✕
+                                        Reset Key
                                     </button>
                                 )}
                             </div>
-                        ))
-                    )}
-                </div>
+
+                            {/* Key Shift Slider (-6 to +6 semitones) */}
+                            <div>
+                                <div className="flex items-center justify-between mb-1.5">
+                                    <label className="text-[10px] font-bold uppercase tracking-widest text-gray-400">
+                                        🎹 Key Shift
+                                    </label>
+                                    <span className={`text-xs font-extrabold ${keyShift === 0 ? 'text-gray-300' : 'text-amber-300'}`}>
+                                        {keyShift === 0
+                                            ? 'Original (0)'
+                                            : `${keyShift > 0 ? `+${keyShift}` : keyShift} ${Math.abs(keyShift) === 1 ? 'semitone' : 'semitones'}`}
+                                    </span>
+                                </div>
+                                <div className="flex items-center gap-2.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => updateSongSlipMeta(activeSong.id, { key_shift: Math.max(-6, keyShift - 1) })}
+                                        className="w-9 h-9 rounded-xl bg-black border border-gray-700 hover:border-cyan-400 text-white font-bold flex items-center justify-center flex-shrink-0"
+                                    >
+                                        −
+                                    </button>
+                                    <input
+                                        type="range"
+                                        min={-6}
+                                        max={6}
+                                        step={1}
+                                        value={keyShift}
+                                        onChange={e => updateSongSlipMeta(activeSong.id, { key_shift: Number(e.target.value) })}
+                                        className="flex-1 accent-cyan-400 cursor-pointer"
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => updateSongSlipMeta(activeSong.id, { key_shift: Math.min(6, keyShift + 1) })}
+                                        className="w-9 h-9 rounded-xl bg-black border border-gray-700 hover:border-cyan-400 text-white font-bold flex items-center justify-center flex-shrink-0"
+                                    >
+                                        +
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Duet Partner (Optional) */}
+                            <div>
+                                <label className="text-[10px] font-bold uppercase tracking-widest text-gray-400 block mb-1">
+                                    👥 Duet Partner (Optional)
+                                </label>
+                                <input
+                                    type="text"
+                                    maxLength={40}
+                                    value={duetPartner}
+                                    onChange={e => updateSongSlipMeta(activeSong.id, { duet_partner: e.target.value })}
+                                    placeholder="e.g. Singing with Sarah M."
+                                    className="w-full bg-black border border-gray-800 focus:border-pink-500 text-white rounded-xl px-3.5 py-2.5 text-xs outline-none"
+                                />
+                            </div>
+
+                            {/* Note to Host / KJ (Optional) */}
+                            <div>
+                                <label className="text-[10px] font-bold uppercase tracking-widest text-gray-400 block mb-1">
+                                    📝 Note to Host / KJ (Optional)
+                                </label>
+                                <input
+                                    type="text"
+                                    maxLength={120}
+                                    value={hostNote}
+                                    onChange={e => updateSongSlipMeta(activeSong.id, { host_note: e.target.value })}
+                                    placeholder="e.g. Skip long intro, acoustic version, mic #2..."
+                                    className="w-full bg-black border border-gray-800 focus:border-cyan-500 text-white rounded-xl px-3.5 py-2.5 text-xs outline-none"
+                                />
+                            </div>
+                        </div>
+                    )
+                })()}
 
                 <button
                     disabled={userSetlist.length === 0}

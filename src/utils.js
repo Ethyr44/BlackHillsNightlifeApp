@@ -1485,8 +1485,9 @@ export async function recordVenueVisit(supabase, currentUser, venueName, options
                 .then(() => {})
                 .catch(() => {});
 
-            // Auto-post to User's Status & Public Feed: "{Username} visited {VenueName}!"
-            if (!alreadyPostedThisVenueRecently) {
+            // Auto-post to User's Status & Public Feed: "{Username} visited {VenueName}!" (unless user enabled Hide Live Check-In privacy toggle)
+            const hidePublicCheckin = Boolean(nextDetailsBase?.privacy?.hide_checkin_status);
+            if (!alreadyPostedThisVenueRecently && !hidePublicCheckin) {
                 const { error: postErr } = await supabase
                     .from('posts')
                     .insert([{
@@ -1525,8 +1526,9 @@ export async function recordVenueVisit(supabase, currentUser, venueName, options
             }
         } else {
             // Within 4-hour Venue Visit bonus cooldown — do NOT grant another Venue Visit bonus!
-            // If visiting a different venue via Flyer or Map (not duplicate same-venue within 4h), still share their visit status once
-            if (!alreadyPostedThisVenueRecently && source !== 'receipt') {
+            // If visiting a different venue via Flyer or Map (not duplicate same-venue within 4h), still share their visit status once (unless hidden by privacy setting)
+            const hidePublicCheckin = Boolean(details?.privacy?.hide_checkin_status);
+            if (!alreadyPostedThisVenueRecently && !hidePublicCheckin && source !== 'receipt') {
                 const { error: postErr } = await supabase
                     .from('posts')
                     .insert([{
@@ -1865,6 +1867,198 @@ export async function redeemReceiptCode(supabase, currentUser, rawCodeInput) {
         nextLevel
     };
 }
+
+// ============================================================================
+// SAFETY, PRIVACY, BLOCK USERS & CONTENT REPORTING HELPERS (PLAY STORE UGC)
+// ============================================================================
+
+export function getUserPrivacySettings(profile) {
+    const p = profile?.details?.privacy || {};
+    return {
+        private_profile: Boolean(p.private_profile),
+        hide_full_name: Boolean(p.hide_full_name),
+        hide_checkin_status: Boolean(p.hide_checkin_status)
+    };
+}
+
+export function getBlockedUsersList(profile) {
+    const fromProfile = Array.isArray(profile?.details?.blocked_users) ? profile.details.blocked_users : [];
+    if (profile?.id && typeof window !== 'undefined') {
+        try {
+            const raw = localStorage.getItem(`bhnl_blocked_users_${profile.id}`);
+            if (raw) {
+                const localList = JSON.parse(raw);
+                if (Array.isArray(localList)) {
+                    // Merge by ID preserving latest snapshot
+                    const map = new Map();
+                    [...fromProfile, ...localList].forEach(u => {
+                        if (u?.id) map.set(String(u.id), u);
+                    });
+                    return Array.from(map.values());
+                }
+            }
+        } catch {}
+    }
+    return fromProfile;
+}
+
+export function getBlockedUserIdsSet(profile) {
+    return new Set(getBlockedUsersList(profile).map(u => String(u.id)));
+}
+
+export async function blockUserOnProfile(supabase, currentUser, targetUser) {
+    if (!supabase || !currentUser?.id || !targetUser?.id) {
+        return { ok: false, message: 'Invalid user.' };
+    }
+    if (String(currentUser.id) === String(targetUser.id)) {
+        return { ok: false, message: 'You cannot block yourself.' };
+    }
+
+    const { data: freshProf } = await supabase
+        .from('profiles')
+        .select('details')
+        .eq('id', currentUser.id)
+        .maybeSingle();
+
+    const details = { ...(freshProf?.details || currentUser.details || {}) };
+    const existing = Array.isArray(details.blocked_users) ? details.blocked_users : [];
+    const entry = {
+        id: String(targetUser.id),
+        username: targetUser.username || 'User',
+        blocked_at: new Date().toISOString()
+    };
+    const nextList = [entry, ...existing.filter(u => String(u?.id) !== String(targetUser.id))];
+    const updatedDetails = { ...details, blocked_users: nextList };
+
+    const { error } = await supabase
+        .from('profiles')
+        .update({ details: updatedDetails })
+        .eq('id', currentUser.id);
+
+    if (error) return { ok: false, message: error.message };
+
+    // Also sever any friend/following connection between both users
+    await Promise.all([
+        supabase.from('connections').delete().eq('follower_id', currentUser.id).eq('target_id', targetUser.id),
+        supabase.from('connections').delete().eq('follower_id', targetUser.id).eq('target_id', currentUser.id)
+    ]).catch(() => {});
+
+    if (typeof window !== 'undefined') {
+        try {
+            localStorage.setItem(`bhnl_blocked_users_${currentUser.id}`, JSON.stringify(nextList));
+            window.dispatchEvent(new CustomEvent('bhnl-blocked-users-changed', { detail: { blockedUsers: nextList, updatedDetails } }));
+        } catch {}
+    }
+
+    return { ok: true, blockedUsers: nextList, updatedDetails };
+}
+
+export async function unblockUserOnProfile(supabase, currentUser, targetUserId) {
+    if (!supabase || !currentUser?.id || !targetUserId) {
+        return { ok: false, message: 'Invalid user.' };
+    }
+
+    const { data: freshProf } = await supabase
+        .from('profiles')
+        .select('details')
+        .eq('id', currentUser.id)
+        .maybeSingle();
+
+    const details = { ...(freshProf?.details || currentUser.details || {}) };
+    const existing = Array.isArray(details.blocked_users) ? details.blocked_users : [];
+    const nextList = existing.filter(u => String(u?.id) !== String(targetUserId));
+    const updatedDetails = { ...details, blocked_users: nextList };
+
+    const { error } = await supabase
+        .from('profiles')
+        .update({ details: updatedDetails })
+        .eq('id', currentUser.id);
+
+    if (error) return { ok: false, message: error.message };
+
+    if (typeof window !== 'undefined') {
+        try {
+            localStorage.setItem(`bhnl_blocked_users_${currentUser.id}`, JSON.stringify(nextList));
+            window.dispatchEvent(new CustomEvent('bhnl-blocked-users-changed', { detail: { blockedUsers: nextList, updatedDetails } }));
+        } catch {}
+    }
+
+    return { ok: true, blockedUsers: nextList, updatedDetails };
+}
+
+export const REPORT_REASONS = [
+    'Harassment, Bullying or Hate Speech',
+    'Spam or Scam',
+    'Inappropriate / Explicit Content',
+    'Impersonation or Fake Account',
+    'Safety Concern / Misinformation',
+    'Other'
+];
+
+export async function submitContentReport(supabase, reporter, payload) {
+    if (!supabase || !reporter?.id) {
+        return { ok: false, message: 'You must be signed in to submit a report.' };
+    }
+
+    const reportRecord = {
+        id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        reporter_id: reporter.id,
+        reporter_username: reporter.username || 'Member',
+        target_type: payload.targetType || 'post', // 'post' | 'comment' | 'user'
+        target_id: String(payload.targetId || ''),
+        target_author_id: payload.targetAuthorId ? String(payload.targetAuthorId) : null,
+        target_author_name: payload.targetAuthorName || 'Unknown',
+        content_excerpt: String(payload.contentExcerpt || '').slice(0, 280),
+        reason: payload.reason || 'Other',
+        note: String(payload.note || '').trim().slice(0, 400),
+        status: 'open',
+        created_at: new Date().toISOString()
+    };
+
+    // Persist into system_config.page_visibility.moderation_reports (zero-migration)
+    const { data: cfgRow, error: cfgErr } = await supabase
+        .from('system_config')
+        .select('id, page_visibility')
+        .eq('id', 1)
+        .maybeSingle();
+
+    if (cfgErr || !cfgRow) {
+        return { ok: false, message: 'Could not submit report right now. Please try again.' };
+    }
+
+    const pv = cfgRow.page_visibility || {};
+    const existingReports = Array.isArray(pv.moderation_reports) ? pv.moderation_reports : [];
+    const nextReports = [reportRecord, ...existingReports].slice(0, 300);
+
+    const { error: saveErr } = await supabase
+        .from('system_config')
+        .update({ page_visibility: { ...pv, moderation_reports: nextReports } })
+        .eq('id', 1);
+
+    if (saveErr) {
+        return { ok: false, message: 'Failed to submit report: ' + saveErr.message };
+    }
+
+    // Notify Admins so they see flagged content right away
+    try {
+        const { data: admins } = await supabase
+            .from('profiles')
+            .select('id')
+            .eq('account_type', 'Admin');
+
+        if (admins && admins.length > 0) {
+            const adminNotifs = admins.map(a => ({
+                user_id: a.id,
+                title: `🚩 New Content Report (${reportRecord.target_type})`,
+                content: `${reportRecord.reporter_username} reported ${reportRecord.target_author_name} for "${reportRecord.reason}". Open Admin Dashboard → Reports to review.`
+            }));
+            await supabase.from('notifications').insert(adminNotifs);
+        }
+    } catch {}
+
+    return { ok: true, report: reportRecord };
+}
+
 
 
 

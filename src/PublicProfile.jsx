@@ -7,7 +7,15 @@ import ProfileHost from './ProfileHost'
 import ProfilePerformer from './ProfilePerformer'
 import { GRADIENTS } from './themeConstants'
 import { toast } from './GlobalToast'
-import { awardLifestylePoints, getUserLevelInfo } from './utils'
+import ReportModal from './ReportModal'
+import {
+  awardLifestylePoints,
+  getUserLevelInfo,
+  getUserPrivacySettings,
+  getBlockedUserIdsSet,
+  blockUserOnProfile,
+  unblockUserOnProfile
+} from './utils'
 
 const SongBook = lazy(() => import('./Songbook'))
 
@@ -46,8 +54,43 @@ export default function PublicProfile({ entity, onClose, currentUser, onViewEnti
   const [currentSlide, setCurrentSlide] = useState(0)
   const [recentPost, setRecentPost] = useState(null)
   const [setlistTrigger, setSetlistTrigger] = useState(0)
+  const [showReportModal, setShowReportModal] = useState(false)
+  const [isBlocked, setIsBlocked] = useState(() => !('page_type' in entity) && getBlockedUserIdsSet(currentUser).has(String(entity.id)))
 
   const isPage = 'page_type' in entity
+  const isSelf = !isPage && String(entity.id) === String(currentUser?.id)
+  const isViewerAdmin = currentUser?.account_type === 'Admin'
+  const entityPrivacy = !isPage ? getUserPrivacySettings(entity) : { private_profile: false, hide_full_name: false, hide_checkin_status: false }
+  const isPrivateRestricted = !isPage && !isSelf && !isViewerAdmin && entityPrivacy.private_profile && !isConnection
+
+  useEffect(() => {
+    if (!isPage) {
+      setIsBlocked(getBlockedUserIdsSet(currentUser).has(String(entity.id)))
+    }
+  }, [entity.id, currentUser, isPage])
+
+  const handleToggleBlock = async () => {
+    if (isPage || isSelf) return
+    if (isBlocked) {
+      const res = await unblockUserOnProfile(supabase, currentUser, entity.id)
+      if (res.ok) {
+        setIsBlocked(false)
+        toast.success(`Unblocked ${entity.username || 'user'}.`)
+      } else {
+        toast.error(res.message || 'Could not unblock user.')
+      }
+      return
+    }
+    if (!window.confirm(`Block ${entity.username || 'this user'}? Their posts, comments, and profile will be hidden from you.`)) return
+    const res = await blockUserOnProfile(supabase, currentUser, { id: entity.id, username: entity.username })
+    if (res.ok) {
+      setIsBlocked(true)
+      setIsConnection(false)
+      toast.success(`Blocked ${entity.username || 'user'}.`)
+    } else {
+      toast.error(res.message || 'Could not block user.')
+    }
+  }
 
   const dynamicPrimary = entity.primary_color || (isPage ? '#00f5ff' : '#3b82f6')
   const dynamicSecondary = entity.secondary_color || (isPage ? '#b347ff' : '#9333ea')
@@ -201,7 +244,7 @@ export default function PublicProfile({ entity, onClose, currentUser, onViewEnti
                 <span className="text-[10px] font-bold text-gray-300 uppercase tracking-widest">{isPage ? 'Venue' : entity.account_type + ' Account'}</span>
             </div>
 
-            {!isPage && recentPost && (
+            {!isPage && recentPost && !isPrivateRestricted && !isBlocked && (
                 <div className="bg-black/50 border border-white/10 px-4 py-3 rounded-xl w-full max-w-sm relative z-10 backdrop-blur-md mb-6 no-text-outline">
                     <p className="text-gray-200 text-xs italic font-medium break-words">"<Linkify text={recentPost.content} />"</p>
                 </div>
@@ -226,11 +269,54 @@ export default function PublicProfile({ entity, onClose, currentUser, onViewEnti
                 )}
             </div>
 
-            <button onClick={handleConnectionToggle} className="mt-8 px-8 py-3 rounded-full text-xs font-bold uppercase tracking-widest text-white transition-all relative z-10 shadow-lg" style={{ background: isConnection ? 'transparent' : `linear-gradient(135deg, ${dynamicPrimary}, ${dynamicSecondary})`, border: isConnection ? `2px solid ${dynamicPrimary}` : 'none' }}>
-                {isConnection ? (isPage ? 'Unfollow' : 'Remove Friend') : (isPage ? 'Follow Venue' : 'Connect')}
-            </button>
+            {!isBlocked && (
+              <button onClick={handleConnectionToggle} className="mt-8 px-8 py-3 rounded-full text-xs font-bold uppercase tracking-widest text-white transition-all relative z-10 shadow-lg" style={{ background: isConnection ? 'transparent' : `linear-gradient(135deg, ${dynamicPrimary}, ${dynamicSecondary})`, border: isConnection ? `2px solid ${dynamicPrimary}` : 'none' }}>
+                  {isConnection ? (isPage ? 'Unfollow' : 'Remove Friend') : (isPage ? 'Follow Venue' : 'Connect')}
+              </button>
+            )}
+
+            {!isPage && !isSelf && (
+              <div className="mt-4 flex items-center justify-center gap-2 relative z-10">
+                <button
+                  type="button"
+                  onClick={() => setShowReportModal(true)}
+                  className="px-3.5 py-1.5 rounded-full bg-black/50 hover:bg-red-950/50 border border-white/15 hover:border-red-500/40 text-[10px] font-bold uppercase tracking-widest text-gray-300 hover:text-red-300 transition-colors"
+                >
+                  🚩 Report
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleBlock}
+                  className={`px-3.5 py-1.5 rounded-full border text-[10px] font-bold uppercase tracking-widest transition-colors ${
+                    isBlocked
+                      ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300 hover:bg-emerald-600 hover:text-white'
+                      : 'bg-black/50 hover:bg-red-950/50 border-white/15 hover:border-red-500/40 text-gray-300 hover:text-red-300'
+                  }`}
+                >
+                  {isBlocked ? '✓ Unblock User' : '🚫 Block User'}
+                </button>
+              </div>
+            )}
         </div>
 
+        {isBlocked ? (
+            <div className="bg-[#090812] border border-red-500/35 rounded-3xl p-8 text-center space-y-3 mb-8">
+                <span className="text-4xl block">🚫</span>
+                <h3 className="text-2xl font-['Bebas_Neue'] text-white tracking-widest">User Blocked</h3>
+                <p className="text-xs text-gray-400 max-w-sm mx-auto">
+                    You have blocked {entity.username}. Their posts, comments, and profile details are hidden from you.
+                </p>
+            </div>
+        ) : isPrivateRestricted ? (
+            <div className="bg-[#090812] border border-blue-500/30 rounded-3xl p-8 text-center space-y-3 mb-8">
+                <span className="text-4xl block">🔒</span>
+                <h3 className="text-2xl font-['Bebas_Neue'] text-white tracking-widest">Private Profile</h3>
+                <p className="text-xs text-gray-400 max-w-sm mx-auto">
+                    {entity.username} has set their profile to Private. Connect as friends to view their status, setlists, and songbook.
+                </p>
+            </div>
+        ) : (
+        <>
         {!isPage && (
             <div className="space-y-6 mb-8">
                 <div className="bg-[#090812] border-2 border-gray-800 rounded-3xl p-6 shadow-xl relative overflow-hidden">
@@ -239,11 +325,17 @@ export default function PublicProfile({ entity, onClose, currentUser, onViewEnti
                     <div className="grid grid-cols-2 gap-4 relative z-10">
                         <div className="bg-black/50 border border-gray-800 rounded-xl p-4">
                             <span className="text-[9px] text-gray-500 font-bold uppercase tracking-widest block mb-1">Full Name</span>
-                            <p className="text-sm text-white">{entity.full_name || "Not provided"}</p>
+                            <p className="text-sm text-white">
+                                {entityPrivacy.hide_full_name && !isSelf && !isViewerAdmin
+                                    ? <span className="text-gray-500 italic">Hidden by user</span>
+                                    : (entity.full_name || 'Not provided')}
+                            </p>
                         </div>
                         <div className="bg-black/50 border border-gray-800 rounded-xl p-4">
                             <span className="text-[9px] text-gray-500 font-bold uppercase tracking-widest block mb-1">Current Check-In</span>
-                            {entity.details?.last_venue_visited && entity.details?.last_venue_visited_at && (Date.now() - new Date(entity.details.last_venue_visited_at).getTime() < 4 * 60 * 60 * 1000) ? (
+                            {entityPrivacy.hide_checkin_status && !isSelf && !isViewerAdmin ? (
+                                <p className="text-sm text-gray-500 italic">Private</p>
+                            ) : entity.details?.last_venue_visited && entity.details?.last_venue_visited_at && (Date.now() - new Date(entity.details.last_venue_visited_at).getTime() < 4 * 60 * 60 * 1000) ? (
                                 <p className="text-sm text-cyan-300 font-semibold">📍 {entity.details.last_venue_visited}</p>
                             ) : (
                                 <p className="text-sm text-gray-500 italic">Not checked in anywhere.</p>
@@ -287,7 +379,24 @@ export default function PublicProfile({ entity, onClose, currentUser, onViewEnti
                 )}
             </>
         )}
+        </>
+        )}
       </div>
+
+      {showReportModal && !isPage && (
+        <ReportModal
+          currentUser={currentUser}
+          targetType="user"
+          targetId={entity.id}
+          targetAuthorId={entity.id}
+          targetAuthorName={entity.username}
+          onClose={() => setShowReportModal(false)}
+          onUserBlocked={() => {
+            setIsBlocked(true)
+            setIsConnection(false)
+          }}
+        />
+      )}
     </>
   )
 }

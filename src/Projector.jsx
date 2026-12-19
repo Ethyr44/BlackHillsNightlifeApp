@@ -229,6 +229,11 @@ export default function Projector() {
                                     <h3 className="text-7xl md:text-[120px] font-['Bebas_Neue'] text-white tracking-widest mb-4 leading-none drop-shadow-2xl">
                                         {activeSinger.singer_name}
                                     </h3>
+                                    {activeSinger.setlist?.[0]?.duet_partner && (
+                                        <p className="text-3xl font-['Bebas_Neue'] text-pink-400 tracking-widest mb-4">
+                                            👥 DUET WITH {activeSinger.setlist[0].duet_partner}
+                                        </p>
+                                    )}
 
                                     {activeSinger.status === 'results' ? (
                                         <div className="mt-10 bg-black/60 inline-block px-16 py-8 rounded-3xl border border-blue-500/30">

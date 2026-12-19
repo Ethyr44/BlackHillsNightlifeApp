@@ -158,9 +158,12 @@ export default function MainFeed({ currentUser, onViewEntity }) {
 
     const profileMap = new Map((profiles || []).map(p => [p.id, p]))
     const likeCounts = {}
+    const likeUserIdsMap = {}
     const userLikedSet = new Set()
     ;(likesData || []).forEach(l => {
-      likeCounts[l.post_id] = (likeCounts[l.post_id] || 0) + 1
+      if (!likeUserIdsMap[l.post_id]) likeUserIdsMap[l.post_id] = new Set()
+      likeUserIdsMap[l.post_id].add(l.user_id)
+      likeCounts[l.post_id] = likeUserIdsMap[l.post_id].size
       if (l.user_id === currentUser?.id) userLikedSet.add(l.post_id)
     })
 
@@ -187,6 +190,7 @@ export default function MainFeed({ currentUser, onViewEntity }) {
           profile_pic: author.profile_pic,
           initialLiked: userLikedSet.has(post.id),
           initialLikeCount: likeCounts[post.id] || 0,
+          initialPostLikeUserIds: Array.from(likeUserIdsMap[post.id] || []),
           initialCommentCount: commentCounts[post.id] || 0,
           initialPostReactionRows: postReactionRowsMap[post.id] || [],
         },

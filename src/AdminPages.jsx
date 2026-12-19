@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { supabase } from './supabaseClient'
 import { uploadMediaToBucket, getDistanceInFeet } from './utils'
+import { ensureGoogleMapsLoaded } from './googleMapsLoader'
 
 const DAYS_OF_WEEK = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
@@ -17,72 +18,6 @@ const generateDefaultWeek = () => {
   });
   return week;
 };
-
-let googleMapsLoaderPromise = null;
-
-function ensureGoogleMapsLoaded() {
-  if (typeof window === 'undefined') return Promise.reject(new Error('Browser environment required'));
-
-  const loadLibraries = async () => {
-    if (window.google?.maps?.importLibrary) {
-      await Promise.all([
-        window.google.maps.importLibrary('maps'),
-        window.google.maps.importLibrary('places').catch(() => {}),
-        window.google.maps.importLibrary('geocoding').catch(() => {}),
-        window.google.maps.importLibrary('marker').catch(() => {}),
-      ]);
-    }
-    if (!window.google?.maps?.Map) {
-      throw new Error('Google Maps API failed to initialize.');
-    }
-    return window.google.maps;
-  };
-
-  if (window.google?.maps?.Map || window.google?.maps?.importLibrary) {
-    return loadLibraries();
-  }
-
-  if (googleMapsLoaderPromise) return googleMapsLoaderPromise;
-
-  googleMapsLoaderPromise = new Promise((resolve, reject) => {
-    const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
-    if (!apiKey) {
-      googleMapsLoaderPromise = null;
-      return reject(new Error('Missing VITE_GOOGLE_MAPS_API_KEY in environment.'));
-    }
-
-    const existing = document.getElementById('google-maps-script');
-    if (!existing) {
-      const script = document.createElement('script');
-      script.id = 'google-maps-script';
-      script.src = `https://maps.googleapis.com/maps/api/js?key=${apiKey}&libraries=places,marker&map_ids=e48372c619f58e7f83289663&v=weekly&loading=async`;
-      script.async = true;
-      script.defer = true;
-      script.onerror = () => {
-        googleMapsLoaderPromise = null;
-        reject(new Error('Could not load Google Maps JS API script.'));
-      };
-      document.head.appendChild(script);
-    }
-
-    const startedAt = Date.now();
-    const timer = setInterval(() => {
-      if (window.google?.maps?.Map || window.google?.maps?.importLibrary) {
-        clearInterval(timer);
-        loadLibraries().then(resolve).catch(err => {
-          googleMapsLoaderPromise = null;
-          reject(err);
-        });
-      } else if (Date.now() - startedAt > 12000) {
-        clearInterval(timer);
-        googleMapsLoaderPromise = null;
-        reject(new Error('Timed out waiting for Google Maps JS API.'));
-      }
-    }, 120);
-  });
-
-  return googleMapsLoaderPromise;
-}
 
 const isWithinBlackHillsRegion = (lat, lng) => {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
@@ -527,19 +462,23 @@ export default function AdminPages() {
     const errors = []
 
     for (const item of toApply) {
-      const { error } = await supabase
+      const { data: updatedRows, error } = await supabase
         .from('pages')
         .update({ lat: item.newLat, lng: item.newLng })
         .eq('id', item.id)
+        .select('id')
 
       if (error) {
         errors.push(`${item.name}: ${error.message}`)
+      } else if (!updatedRows || updatedRows.length === 0) {
+        errors.push(`${item.name}: Update blocked by permissions (0 rows updated)`)
       } else {
         successCount += 1
       }
     }
 
     await fetchPages()
+    window.dispatchEvent(new CustomEvent('bhnl-venues-updated'))
     setBatchApplying(false)
 
     if (errors.length > 0) {
@@ -620,6 +559,7 @@ export default function AdminPages() {
 
     resetForm()
     fetchPages()
+    window.dispatchEvent(new CustomEvent('bhnl-venues-updated'))
     setLoading(false)
   }
 

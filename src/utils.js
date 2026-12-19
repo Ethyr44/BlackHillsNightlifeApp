@@ -567,13 +567,34 @@ export function getUserLevelInfo(profile) {
     const details = profile?.details || {};
     const storedXp = Number(details.total_lp_earned || 0);
     const currentLp = Number(profile?.lifestyle_points || 0);
-    const lifetimeXp = Math.max(storedXp, currentLp, 0);
+    // When an Admin explicitly sets a debug level, honor details.total_lp_earned as the XP baseline
+    // so the Admin can test both higher and lower levels without wiping the user's L$ balance.
+    const hasAdminOverride = Boolean(details.rpg_level_override) && Number.isFinite(Number(details.total_lp_earned));
+    const lifetimeXp = hasAdminOverride
+        ? Math.max(storedXp, 0)
+        : Math.max(storedXp, currentLp, 0);
     const computedLevel = Math.floor(lifetimeXp / 1000) + 1;
     const storedLevel = Number(details.rpg_level || 1);
     const level = Math.max(storedLevel, computedLevel, 1);
     const xpIntoCurrentLevel = lifetimeXp % 1000;
     const nextLevelXp = level * 1000;
     return { level, lifetimeXp, xpIntoCurrentLevel, nextLevelXp };
+}
+
+/**
+ * Builds updated profile.details JSONB for an Admin debug level override.
+ * Allows setting any level >= 1 (higher or lower) while keeping normal upward XP progression afterward.
+ */
+export function buildAdminLevelDetails(existingDetails, targetLevel) {
+    const safeLevel = Math.max(1, Math.min(999, Math.floor(Number(targetLevel) || 1)));
+    const syncedXp = (safeLevel - 1) * 1000;
+    return {
+        ...(existingDetails || {}),
+        rpg_level: safeLevel,
+        total_lp_earned: syncedXp,
+        rpg_level_override: true,
+        rpg_level_updated_at: new Date().toISOString()
+    };
 }
 
 /**

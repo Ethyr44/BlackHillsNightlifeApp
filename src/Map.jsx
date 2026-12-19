@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { supabase } from './supabaseClient'
+import { ensureGoogleMapsLoaded, getAdvancedMarkerCtor } from './googleMapsLoader'
 
 import MapVenueOverlay from './MapVenueOverlay'
 import MapGiftOverlay from './MapGiftOverlay'
@@ -32,7 +33,87 @@ function getOffsetWithin100Feet(venueLat, venueLng) {
   }
 }
 
-const DAILY_GEM_POOL = ['Quartz', 'Quartz', 'Amethyst', 'Amethyst', 'Jade', 'Emerald', 'Sapphire', 'Ruby', 'Diamond']
+// Valid consumable gems matching CONSUMABLE_CATALOG in utils.js
+const DAILY_GEM_POOL = ['Agate', 'Quartz', 'Quartz', 'Opal', 'Onyx', 'Jade', 'Ruby', 'Emerald', 'Diamond']
+
+// Black Hills City GeoGift Limits: Main Cities = max 7, Lesser Cities = max 4, and strictly 1 per Venue
+const MAIN_CITIES = [
+  { name: 'Rapid City', patterns: [/\brapid\s+city\b/i], lat: 44.0805, lng: -103.2310, limit: 7 },
+  { name: 'Sturgis', patterns: [/\bsturgis\b/i], lat: 44.4097, lng: -103.5091, limit: 7 },
+  { name: 'Spearfish', patterns: [/\bspearfish\b/i], lat: 44.4908, lng: -103.8594, limit: 7 },
+  { name: 'Custer', patterns: [/\bcuster\b/i], lat: 43.7666, lng: -103.5988, limit: 7 },
+  { name: 'Hot Springs', patterns: [/\bhot\s+springs\b/i], lat: 43.4316, lng: -103.4744, limit: 7 },
+]
+
+const LESSER_CITIES = [
+  { name: 'Hill City', patterns: [/\bhill\s+city\b/i], lat: 43.9325, lng: -103.5752, limit: 4 },
+  { name: 'Keystone', patterns: [/\bkeystone\b/i], lat: 43.8955, lng: -103.4182, limit: 4 },
+  { name: 'Edgemont', patterns: [/\bedgemont\b/i], lat: 43.3011, lng: -103.8255, limit: 4 },
+  { name: 'Whitewood', patterns: [/\bwhitewood\b/i], lat: 44.4628, lng: -103.6385, limit: 4 },
+  { name: 'Piedmont/Summerset', patterns: [/\bpiedmont\b/i, /\bsummerset\b/i, /\bsomerset\b/i], lat: 44.2319, lng: -103.3899, limit: 4 },
+  { name: 'Belle Fourche', patterns: [/\bbelle\s+fourche\b/i], lat: 44.6714, lng: -103.8522, limit: 4 },
+  { name: 'Box Elder', patterns: [/\bbox\s+elder\b/i], lat: 44.1130, lng: -103.0680, limit: 4 },
+  { name: 'Deadwood', patterns: [/\bdeadwood\b/i], lat: 44.3767, lng: -103.7296, limit: 4 },
+  { name: 'Lead', patterns: [/\blead\b/i], lat: 44.3522, lng: -103.7652, limit: 4 },
+  { name: 'Rockerville', patterns: [/\brockerville\b/i], lat: 43.9581, lng: -103.3593, limit: 4 },
+  { name: 'Black Hawk', patterns: [/\bblack\s+hawk\b/i], lat: 44.1544, lng: -103.3177, limit: 4 },
+  { name: 'Hermosa', patterns: [/\bhermosa\b/i], lat: 43.8397, lng: -103.1913, limit: 4 },
+]
+
+const ALL_BH_CITIES = [...MAIN_CITIES, ...LESSER_CITIES]
+
+function classifyVenueCity(venue) {
+  const haystack = `${venue?.city || ''} ${venue?.address || ''}`.trim()
+  if (haystack) {
+    for (const c of ALL_BH_CITIES) {
+      if (c.patterns.some(rx => rx.test(haystack))) {
+        return { city: c.name, limit: c.limit }
+      }
+    }
+    // Check if an unlisted Black Hills town appears right before ", SD"
+    const townMatch = haystack.match(/,\s*([A-Za-z .'-]+),\s*(?:SD|WY|South Dakota)\b/i)
+    if (townMatch?.[1]) {
+      return { city: townMatch[1].trim(), limit: 4 }
+    }
+  }
+
+  // Fallback for venues with blank address: snap to nearest known Black Hills city by GPS
+  const lat = parseFloat(venue?.lat)
+  const lng = parseFloat(venue?.lng)
+  if (Number.isFinite(lat) && Number.isFinite(lng)) {
+    let best = MAIN_CITIES[0]
+    let bestDist = Infinity
+    for (const c of ALL_BH_CITIES) {
+      const d = getDistanceInFeet(lat, lng, c.lat, c.lng)
+      if (d < bestDist) {
+        bestDist = d
+        best = c
+      }
+    }
+    return { city: best.name, limit: best.limit }
+  }
+  return { city: 'Other Black Hills', limit: 4 }
+}
+
+function getBlackHillsEndOfTodayUtcIso() {
+  const startUtcMs = new Date(getBlackHillsDayStartUtcIso()).getTime()
+  return new Date(startUtcMs + 24 * 60 * 60 * 1000 - 1000).toISOString()
+}
+
+function makeFallbackMarkerIcon(maps, { fill, border, size, glow }) {
+  const half = Math.round(size / 2)
+  const svg = encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${size + 8}" height="${size + 8}" viewBox="0 0 ${size + 8} ${size + 8}">` +
+    `<circle cx="${half + 4}" cy="${half + 4}" r="${half + 2}" fill="${glow}"/>` +
+    `<circle cx="${half + 4}" cy="${half + 4}" r="${half - 1}" fill="${fill}" stroke="${border}" stroke-width="2"/>` +
+    `</svg>`
+  )
+  return {
+    url: `data:image/svg+xml;charset=UTF-8,${svg}`,
+    scaledSize: new maps.Size(size + 8, size + 8),
+    anchor: new maps.Point(half + 4, half + 4),
+  }
+}
 
 export default function Map({ currentUser, onViewEntity }) {
   const mapRef = useRef(null)
@@ -312,28 +393,60 @@ export default function Map({ currentUser, onViewEntity }) {
     }
   }
 
-  // Spawns daily GeoGifts within 100ft of existing venues, prioritizing venues with events today
+  // Spawns daily GeoGifts within 100ft of existing venues:
+  // - Max 7 GeoGifts per Main City (Rapid City, Sturgis, Spearfish, Custer, Hot Springs)
+  // - Max 4 GeoGifts per Lesser City (Hill City, Keystone, Edgemont, Whitewood, Piedmont/Summerset, Belle Fourche, Box Elder, etc.)
+  // - Strictly max 1 GeoGift per individual Venue per spawn (no flooding!)
   const spawnDailyVenueGeoGifts = async (venueList, options = {}) => {
-    const { notifyUsers = true, forceBroadcast = false } = options
-    const validVenues = (venueList || []).filter(
-      v => v.lat !== null && v.lat !== undefined && v.lng !== null && v.lng !== undefined && !isNaN(parseFloat(v.lat)) && !isNaN(parseFloat(v.lng))
-    )
+    const { notifyUsers = true, forceBroadcast = false, existingValidCount = 0 } = options
+    const validVenues = (venueList || []).filter(v => {
+      const lat = parseFloat(v.lat)
+      const lng = parseFloat(v.lng)
+      return Number.isFinite(lat) && Number.isFinite(lng)
+    })
     if (validVenues.length === 0) return []
 
-    const shuffle = (arr) => [...arr].sort(() => Math.random() - 0.5)
-    const eventVenues = shuffle(validVenues.filter(v => Boolean(v.eventToday)))
-    const otherVenues = shuffle(validVenues.filter(v => !v.eventToday))
-    const prioritized = [...eventVenues, ...otherVenues]
-
-    const targetCount = Math.max(7, eventVenues.length)
-    const selectedVenues = []
-    for (let i = 0; i < targetCount; i++) {
-      selectedVenues.push(prioritized[i % prioritized.length])
+    const shuffle = (arr) => {
+      const copy = [...arr]
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1))
+        ;[copy[i], copy[j]] = [copy[j], copy[i]]
+      }
+      return copy
     }
 
-    const endOfToday = getBlackHillsDate()
-    endOfToday.setHours(23, 59, 59, 999)
+    // Group venues by Black Hills city
+    const venuesByCity = new Map()
+    validVenues.forEach(v => {
+      const info = classifyVenueCity(v)
+      if (!venuesByCity.has(info.city)) {
+        venuesByCity.set(info.city, { city: info.city, limit: info.limit, venues: [] })
+      }
+      venuesByCity.get(info.city).venues.push(v)
+    })
 
+    // Select up to city.limit unique venues per city (prioritizing venues with events today), strictly 1 gift per venue
+    const selectedVenues = []
+    const usedVenueIds = new Set()
+    venuesByCity.forEach(({ limit, venues: cityVenues }) => {
+      const eventFirst = [
+        ...shuffle(cityVenues.filter(v => Boolean(v.eventToday))),
+        ...shuffle(cityVenues.filter(v => !v.eventToday)),
+      ]
+      let cityCount = 0
+      for (const v of eventFirst) {
+        if (cityCount >= limit) break
+        const vid = String(v.id || v.name)
+        if (usedVenueIds.has(vid)) continue
+        usedVenueIds.add(vid)
+        selectedVenues.push(v)
+        cityCount += 1
+      }
+    })
+
+    if (selectedVenues.length === 0) return []
+
+    const expiresAtIso = getBlackHillsEndOfTodayUtcIso()
     const newDrops = selectedVenues.map(v => {
       const coords = getOffsetWithin100Feet(v.lat, v.lng)
       const randomGem = DAILY_GEM_POOL[Math.floor(Math.random() * DAILY_GEM_POOL.length)]
@@ -344,14 +457,18 @@ export default function Map({ currentUser, onViewEntity }) {
         reward_lp: v.eventToday ? 100 : 50,
         reward_gems: { [randomGem]: 1 },
         claimed_by: [],
-        expires_at: endOfToday.toISOString()
+        expires_at: expiresAtIso
       }
     })
 
-    await supabase.from('geo_gifts').delete().not('id', 'is', null)
-    const { data: inserted, error } = await supabase.from('geo_gifts').insert(newDrops).select('*')
-    if (error) {
-      // Fallback to SECURITY DEFINER RPC if RLS restricts client-side table writes
+    // Attempt clean wipe before inserting; never stack duplicates if RLS blocks delete while gifts already exist
+    const { error: delError } = await supabase.from('geo_gifts').delete().not('id', 'is', null)
+    const { data: remainingAfterDel } = await supabase.from('geo_gifts').select('id').limit(1)
+    if (delError || (remainingAfterDel && remainingAfterDel.length > 0)) {
+      // If existing gifts could not be cleared (e.g. non-Admin RLS), refuse to stack duplicates
+      if (existingValidCount > 0 && !forceBroadcast) {
+        return []
+      }
       const { error: rpcErr } = await supabase.rpc('regenerate_daily_gifts')
       if (!rpcErr) {
         const { data: rpcGifts } = await supabase.from('geo_gifts').select('*')
@@ -361,6 +478,12 @@ export default function Map({ currentUser, onViewEntity }) {
         }
         return finalGifts
       }
+      console.error('GeoGift wipe blocked before respawn:', delError)
+      return []
+    }
+
+    const { data: inserted, error } = await supabase.from('geo_gifts').insert(newDrops).select('*')
+    if (error) {
       console.error('GeoGift auto-spawn error:', error)
       return []
     }
@@ -371,21 +494,22 @@ export default function Map({ currentUser, onViewEntity }) {
     return finalInserted
   }
 
-  useEffect(() => {
-    async function init() {
+  const loadMapData = useCallback(async ({ allowAutoSpawn = false } = {}) => {
       const today = getBlackHillsDate();
       today.setHours(0, 0, 0, 0); // Start of today (Black Hills Time)
-      const tomorrow = new Date(today);
-      tomorrow.setDate(tomorrow.getDate() + 1); // Start of tomorrow
 
       const [venueRes, eventRes, giftRes, checkinRes] = await Promise.all([
-        supabase.from('pages').select('*').eq('page_type', 'Venue').not('lat', 'is', null),
+        supabase.from('pages').select('*').eq('page_type', 'Venue').not('lat', 'is', null).not('lng', 'is', null),
         supabase.from('events').select('*').eq('status', 'approved'),
         supabase.from('geo_gifts').select('*'),
         supabase.from('venue_checkins').select('id, venue_name, user_id, created_at')
       ]);
 
-      const venueData = venueRes.data;
+      const venueData = (venueRes.data || []).filter(v => {
+        const lat = parseFloat(v.lat)
+        const lng = parseFloat(v.lng)
+        return Number.isFinite(lat) && Number.isFinite(lng)
+      });
       const eventData = eventRes.data;
       let giftData = giftRes.data || [];
       const checkinData = checkinRes.data || [];
@@ -414,7 +538,7 @@ export default function Map({ currentUser, onViewEntity }) {
       const todayShortDay = today.toLocaleDateString('en-US', { weekday: 'short' });
       const todayLongDay = today.toLocaleDateString('en-US', { weekday: 'long' });
 
-      const processedVenues = venueData ? venueData.map(v => {
+      const processedVenues = venueData.map(v => {
          const now = getBlackHillsDate()
          const venueClean = (v.name || '').trim().toLowerCase()
          const todaysEvents = todaysEventsFiltered.filter(
@@ -457,30 +581,33 @@ export default function Map({ currentUser, onViewEntity }) {
              activeVisitors: vStats.activeSet.size,
              totalVisits: vStats.totalVisits
          }
-      }) : []
+      })
 
       setVenues(processedVenues)
 
-      // Check if GeoGifts need a daily reset/respawn or if any gift is outside 100ft of all venues
+      // Validate today's active GeoGifts & enforce max 1 non-test GeoGift per venue visually
       const nowTime = getBlackHillsDate()
       const todayKey = `${today.getFullYear()}-${today.getMonth() + 1}-${today.getDate()}`
-      const savedDayKey = localStorage.getItem('bhnl_geogifts_day_key')
 
       const validGiftsToday = giftData.filter(g => {
-        if (g.expires_at && getBlackHillsDate(g.expires_at) <= nowTime) return false
+        const gLat = parseFloat(g.lat)
+        const gLng = parseFloat(g.lng)
+        if (!Number.isFinite(gLat) || !Number.isFinite(gLng)) return false
+        if (g.expires_at && new Date(g.expires_at).getTime() <= Date.now()) return false
         if (g.created_at && getBlackHillsDate(g.created_at) < today) return false
         // Verify gift is within 100ft of at least one venue (unless Admin Test Drop)
         if (g.title !== 'Admin Test Drop' && processedVenues.length > 0) {
           const nearAnyVenue = processedVenues.some(
-            v => getDistanceInFeet(parseFloat(g.lat), parseFloat(g.lng), parseFloat(v.lat), parseFloat(v.lng)) <= 100
+            v => getDistanceInFeet(gLat, gLng, parseFloat(v.lat), parseFloat(v.lng)) <= 100
           )
           if (!nearAnyVenue) return false
         }
         return true
       })
 
-      if (processedVenues.length > 0 && (validGiftsToday.length === 0 || savedDayKey !== todayKey)) {
-        const spawned = await spawnDailyVenueGeoGifts(processedVenues)
+      // Only auto-spawn if NO valid GeoGifts exist today (prevents wiping/duplicating active drops per device!)
+      if (allowAutoSpawn && processedVenues.length > 0 && validGiftsToday.length === 0) {
+        const spawned = await spawnDailyVenueGeoGifts(processedVenues, { existingValidCount: 0 })
         if (spawned.length > 0) {
           giftData = spawned
           localStorage.setItem('bhnl_geogifts_day_key', todayKey)
@@ -488,27 +615,46 @@ export default function Map({ currentUser, onViewEntity }) {
           giftData = validGiftsToday
         }
       } else {
-        giftData = validGiftsToday
+        // Deduplicate any legacy stacked gifts per venue (keeping 1 per venue + all Admin Test Drops)
+        const seenVenueTitles = new Set()
+        giftData = validGiftsToday.filter(g => {
+          if (g.title === 'Admin Test Drop') return true
+          const normTitle = String(g.title || '').trim().toLowerCase()
+          if (normTitle && seenVenueTitles.has(normTitle)) return false
+          if (normTitle) seenVenueTitles.add(normTitle)
+          return true
+        })
       }
 
       setGeoGifts(giftData)
+  }, [])
 
-      if (window.google && window.google.maps && window.google.maps.Map) {
-        initializeMap()
-      } else {
-        window.initMap = initializeMap
-        if (!document.getElementById('google-maps-script')) {
-            const script = document.createElement('script')
-            script.id = 'google-maps-script'
-            script.src = `https://maps.googleapis.com/maps/api/js?key=${import.meta.env.VITE_GOOGLE_MAPS_API_KEY}&libraries=places,marker&map_ids=e48372c619f58e7f83289663&v=weekly&loading=async&callback=initMap`
-            script.async = true
-            script.defer = true
-            document.head.appendChild(script)
-        }
-      }
+  useEffect(() => {
+    async function init() {
+      await loadMapData({ allowAutoSpawn: true })
+      ensureGoogleMapsLoaded()
+        .then(() => initializeMap())
+        .catch((err) => console.error('Google Maps load error:', err))
     }
     init()
-  }, [])
+
+    const handleVenuesUpdated = () => {
+      loadMapData({ allowAutoSpawn: false })
+    }
+    window.addEventListener('bhnl-venues-updated', handleVenuesUpdated)
+
+    const pagesSub = supabase
+      .channel('map-pages-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pages' }, () => {
+        loadMapData({ allowAutoSpawn: false })
+      })
+      .subscribe()
+
+    return () => {
+      window.removeEventListener('bhnl-venues-updated', handleVenuesUpdated)
+      supabase.removeChannel(pagesSub)
+    }
+  }, [loadMapData])
 
   useEffect(() => {
       if (mapInstance && mapCenter && !hasInitialCenteredRef.current) {
@@ -555,13 +701,25 @@ export default function Map({ currentUser, onViewEntity }) {
   }, [mapInstance, isPlacingGift])
 
   useEffect(() => {
-      if (!mapInstance || !window.google) return
+      if (!mapInstance || !window.google?.maps) return
 
-      markersRef.current.forEach(m => m.map = null)
-      markersRef.current = []
+      const clearMarkers = () => {
+          markersRef.current.forEach(m => {
+              try {
+                  window.google.maps.event.clearInstanceListeners(m)
+                  if (typeof m.setMap === 'function') m.setMap(null)
+                  else m.map = null
+              } catch {}
+          })
+          markersRef.current = []
+      }
+
+      clearMarkers()
 
       const bounds = new window.google.maps.LatLngBounds()
       let pointsPlotted = false
+      const AdvancedMarker = getAdvancedMarkerCtor()
+      const requiredCollision = window.google.maps.CollisionBehavior?.REQUIRED ?? 'REQUIRED'
 
       venues.forEach(venue => {
           let show = false
@@ -571,50 +729,88 @@ export default function Map({ currentUser, onViewEntity }) {
               if (filters.venues) show = true
           }
 
-          if (show) {
-              const position = { lat: parseFloat(venue.lat), lng: parseFloat(venue.lng) }
-              
-              // 1. Check if the venue has an event today based on our earlier data fetch
-              const hasEventToday = !!venue.eventToday;
-              
-              // 2. Check if a KSocial session is currently active
-              const isLive = venue.isLive;
-              
-              // 3. Create the center-anchored Marker Element (AdvancedMarkerElement anchors at bottom-center by default, so translateY(50%) dead-centers circular pins on exact coordinates)
-              const wrapper = document.createElement('div');
-              wrapper.style.transform = 'translateY(50%)';
-              wrapper.style.cursor = 'pointer';
+          if (!show) return
+          const lat = parseFloat(venue.lat)
+          const lng = parseFloat(venue.lng)
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return
 
-              const el = document.createElement('div');
-              if (hasEventToday || isLive) {
-                  el.className = 'w-5 h-5 rounded-full bg-[#ff2d78] border-2 border-white animate-pulse transition-all z-50';
-                  el.style.boxShadow = '0 0 14px #ff2d78, 0 0 28px rgba(255,45,120,0.95)';
-              } else {
-                  el.className = 'w-4 h-4 rounded-full bg-purple-600 border-2 border-[#090812] shadow-lg opacity-85 transition-all';
+          const position = { lat, lng }
+          const hasEventToday = !!venue.eventToday
+          const isLive = venue.isLive
+          const zIdx = hasEventToday || isLive ? 220 : 160
+
+          const handleSelectVenue = () => {
+              if (isPlacingGift) return
+              setActiveGift(null)
+              setActiveVenue(venue)
+              mapInstance.panTo(position)
+              mapInstance.setZoom(17)
+          }
+
+          let marker = null
+          try {
+              if (AdvancedMarker) {
+                  // Center-anchor circular pins via negative marginBottom (no CSS transform on root content!)
+                  // so Google Maps WebGL/DOM viewport culling & hit-testing always stay exact.
+                  const sizePx = hasEventToday || isLive ? 20 : 16
+                  const el = document.createElement('div')
+                  el.style.width = `${sizePx}px`
+                  el.style.height = `${sizePx}px`
+                  el.style.marginBottom = `-${sizePx / 2}px`
+                  el.style.borderRadius = '9999px'
+                  el.style.display = 'flex'
+                  el.style.alignItems = 'center'
+                  el.style.justifyContent = 'center'
+                  el.style.cursor = 'pointer'
+                  el.style.boxSizing = 'border-box'
+
+                  if (hasEventToday || isLive) {
+                      el.className = 'animate-pulse'
+                      el.style.backgroundColor = '#ff2d78'
+                      el.style.border = '2px solid #ffffff'
+                      el.style.boxShadow = '0 0 14px #ff2d78, 0 0 28px rgba(255,45,120,0.95)'
+                  } else {
+                      el.style.backgroundColor = '#9333ea'
+                      el.style.border = '2px solid #090812'
+                      el.style.boxShadow = '0 2px 10px rgba(0,0,0,0.65), 0 0 10px rgba(147,51,234,0.65)'
+                  }
+
+                  if (isLive) {
+                      el.innerHTML = `<span style="font-size:10px;line-height:1;">🎤</span>`
+                  }
+
+                  marker = new AdvancedMarker({
+                      position,
+                      map: mapInstance,
+                      title: venue.name,
+                      content: el,
+                      zIndex: zIdx,
+                      collisionBehavior: requiredCollision
+                  })
+                  marker.addListener('gmp-click', handleSelectVenue)
               }
+          } catch (err) {
+              console.warn('AdvancedMarkerElement fallback for venue:', venue.name, err)
+              marker = null
+          }
 
-              // 4. Add a special icon inside the dot ONLY if it is KSocial Live
-              if (isLive) {
-                  el.innerHTML = `<span style="font-size: 10px; display: flex; align-items: center; justify-content: center; height: 100%; width: 100%;">🎤</span>`;
-              }
-              wrapper.appendChild(el);
-
-          const marker = new window.google.maps.marker.AdvancedMarkerElement({ 
-              position, 
-              map: mapInstance, 
-              title: venue.name, 
-                  content: wrapper,
-              zIndex: 100,
-              collisionBehavior: 'REQUIRED'
-          })
-              marker.addListener('gmp-click', () => {
-                  if (isPlacingGift) return 
-                  setActiveGift(null)
-                  setActiveVenue(venue)
-                  mapInstance.panTo(position)
-                  mapInstance.setZoom(17)
+          if (!marker && window.google.maps.Marker) {
+              marker = new window.google.maps.Marker({
+                  position,
+                  map: mapInstance,
+                  title: venue.name,
+                  zIndex: zIdx,
+                  icon: makeFallbackMarkerIcon(window.google.maps, {
+                      fill: hasEventToday || isLive ? '#ff2d78' : '#9333ea',
+                      border: hasEventToday || isLive ? '#ffffff' : '#090812',
+                      size: hasEventToday || isLive ? 20 : 16,
+                      glow: hasEventToday || isLive ? 'rgba(255,45,120,0.45)' : 'rgba(147,51,234,0.35)',
+                  }),
               })
+              marker.addListener('click', handleSelectVenue)
+          }
 
+          if (marker) {
               markersRef.current.push(marker)
               bounds.extend(position)
               pointsPlotted = true
@@ -623,39 +819,78 @@ export default function Map({ currentUser, onViewEntity }) {
 
       if (filters.geoGifts) {
           geoGifts.forEach(gift => {
-              if (gift.claimed_by?.includes(currentUser?.id)) return 
+              if (gift.claimed_by?.includes(currentUser?.id)) return
               if (gift.expires_at && new Date(gift.expires_at) < new Date()) return
 
-              const position = { lat: parseFloat(gift.lat), lng: parseFloat(gift.lng) }
-              const dotDiv = document.createElement('div')
-              dotDiv.style.transform = 'translateY(50%)'
-              dotDiv.innerHTML = `<div class="w-5 h-5 bg-green-500 shadow-[0_0_25px_rgba(34,197,94,1)] animate-pulse rounded-full border-2 border-white transition-transform duration-300"></div>`
-              dotDiv.style.cursor = 'pointer'
+              const lat = parseFloat(gift.lat)
+              const lng = parseFloat(gift.lng)
+              if (!Number.isFinite(lat) || !Number.isFinite(lng)) return
 
-              const marker = new window.google.maps.marker.AdvancedMarkerElement({ 
-                  position, 
-                  map: mapInstance, 
-                  title: gift.title, 
-                  content: dotDiv,
-                  zIndex: 90,
-                  collisionBehavior: 'REQUIRED'
-              })
-              marker.addListener('gmp-click', () => {
-                  if (isPlacingGift) return 
+              const position = { lat, lng }
+              const handleSelectGift = () => {
+                  if (isPlacingGift) return
                   setActiveVenue(null)
                   setActiveGift(gift)
                   mapInstance.panTo(position)
-                  mapInstance.setZoom(20) 
-              })
+                  mapInstance.setZoom(20)
+              }
 
-              markersRef.current.push(marker)
-              bounds.extend(position)
-              pointsPlotted = true
+              let marker = null
+              try {
+                  if (AdvancedMarker) {
+                      const dotDiv = document.createElement('div')
+                      dotDiv.className = 'animate-pulse'
+                      dotDiv.style.width = '18px'
+                      dotDiv.style.height = '18px'
+                      dotDiv.style.marginBottom = '-9px'
+                      dotDiv.style.borderRadius = '9999px'
+                      dotDiv.style.backgroundColor = '#22c55e'
+                      dotDiv.style.border = '2px solid #ffffff'
+                      dotDiv.style.boxShadow = '0 0 20px rgba(34,197,94,0.95)'
+                      dotDiv.style.cursor = 'pointer'
+
+                      marker = new AdvancedMarker({
+                          position,
+                          map: mapInstance,
+                          title: gift.title,
+                          content: dotDiv,
+                          zIndex: 90,
+                          collisionBehavior: requiredCollision
+                      })
+                      marker.addListener('gmp-click', handleSelectGift)
+                  }
+              } catch {
+                  marker = null
+              }
+
+              if (!marker && window.google.maps.Marker) {
+                  marker = new window.google.maps.Marker({
+                      position,
+                      map: mapInstance,
+                      title: gift.title,
+                      zIndex: 90,
+                      icon: makeFallbackMarkerIcon(window.google.maps, {
+                          fill: '#22c55e',
+                          border: '#ffffff',
+                          size: 18,
+                          glow: 'rgba(34,197,94,0.45)',
+                      }),
+                  })
+                  marker.addListener('click', handleSelectGift)
+              }
+
+              if (marker) {
+                  markersRef.current.push(marker)
+                  bounds.extend(position)
+                  pointsPlotted = true
+              }
           })
       }
 
       const allTrue = filters.venues && filters.events && filters.users && filters.geoGifts;
       if (pointsPlotted && !allTrue) mapInstance.fitBounds(bounds)
+
+      return clearMarkers
   }, [mapInstance, venues, geoGifts, filters, currentUser?.id, isPlacingGift])
 
   useEffect(() => {
@@ -671,7 +906,7 @@ export default function Map({ currentUser, onViewEntity }) {
           if (data) setActiveUsers(data)
       }
       fetchUsers()
-      const sub = supabase.channel('public-users-location').on('postgres', { event: 'UPDATE', schema: 'public', table: 'profiles' }, (payload) => {
+      const sub = supabase.channel('public-users-location').on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'profiles' }, (payload) => {
               setActiveUsers(prev => {
                   const hasCoords = payload.new.current_lat !== null && payload.new.current_lat !== undefined && payload.new.current_lng !== null && payload.new.current_lng !== undefined
                   const cutoff = Date.now() - 24 * 60 * 60 * 1000
@@ -695,7 +930,12 @@ export default function Map({ currentUser, onViewEntity }) {
 
   useEffect(() => {
       if (!mapInstance || !window.google) return
-      userMarkersRef.current.forEach(marker => { marker.map = null })
+      userMarkersRef.current.forEach(marker => {
+          try {
+              if (typeof marker.setMap === 'function') marker.setMap(null)
+              else marker.map = null
+          } catch {}
+      })
       userMarkersRef.current = []
 
       if (accuracyCircleRef.current) {
@@ -718,26 +958,62 @@ export default function Map({ currentUser, onViewEntity }) {
               else usersToPlot.push(selfEntry)
           }
 
+          const AdvancedMarker = getAdvancedMarkerCtor()
+          const requiredCollision = window.google.maps.CollisionBehavior?.REQUIRED ?? 'REQUIRED'
+          const optionalCollision = window.google.maps.CollisionBehavior?.OPTIONAL_AND_HIDES_LOWER_PRIORITY ?? 'OPTIONAL_AND_HIDES_LOWER_PRIORITY'
+
           usersToPlot.forEach(user => {
-              if (!user.current_lat || !user.current_lng) return
+              const lat = parseFloat(user.current_lat)
+              const lng = parseFloat(user.current_lng)
+              if (!Number.isFinite(lat) || !Number.isFinite(lng)) return
               const isSelf = currentUser?.id && user.id === currentUser.id
-              const position = { lat: parseFloat(user.current_lat), lng: parseFloat(user.current_lng) }
-              const dotDiv = document.createElement('div')
-              dotDiv.style.transform = 'translateY(50%)'
-              if (isSelf) {
-                  dotDiv.innerHTML = `<div class="w-3.5 h-3.5 bg-[#f5c542] rounded-full shadow-[0_0_16px_rgba(245,197,66,1)] border-2 border-white animate-pulse"></div>`
-              } else {
-                  dotDiv.innerHTML = `<div class="w-3 h-3 bg-cyan-400 rounded-full shadow-[0_0_12px_rgba(34,211,238,1)] border border-white animate-pulse"></div>`
+              const position = { lat, lng }
+              let marker = null
+
+              try {
+                  if (AdvancedMarker) {
+                      const sizePx = isSelf ? 14 : 12
+                      const dotDiv = document.createElement('div')
+                      dotDiv.className = 'animate-pulse'
+                      dotDiv.style.width = `${sizePx}px`
+                      dotDiv.style.height = `${sizePx}px`
+                      dotDiv.style.marginBottom = `-${sizePx / 2}px`
+                      dotDiv.style.borderRadius = '9999px'
+                      dotDiv.style.backgroundColor = isSelf ? '#f5c542' : '#22d3ee'
+                      dotDiv.style.border = isSelf ? '2px solid #ffffff' : '1px solid #ffffff'
+                      dotDiv.style.boxShadow = isSelf
+                          ? '0 0 16px rgba(245,197,66,1)'
+                          : '0 0 12px rgba(34,211,238,1)'
+
+                      marker = new AdvancedMarker({
+                          position,
+                          map: mapInstance,
+                          title: isSelf ? 'Your Location' : undefined,
+                          content: dotDiv,
+                          zIndex: isSelf ? 80 : 50,
+                          collisionBehavior: isSelf ? requiredCollision : optionalCollision
+                      })
+                  }
+              } catch {
+                  marker = null
               }
-              const marker = new window.google.maps.marker.AdvancedMarkerElement({ 
-                  position, 
-                  map: mapInstance, 
-                  title: isSelf ? 'Your Location' : undefined,
-                  content: dotDiv,
-                  zIndex: isSelf ? 80 : 50,
-                  collisionBehavior: isSelf ? 'REQUIRED' : 'OPTIONAL_AND_HIDES_LOWER_PRIORITY'
-              })
-              userMarkersRef.current.push(marker)
+
+              if (!marker && window.google.maps.Marker) {
+                  marker = new window.google.maps.Marker({
+                      position,
+                      map: mapInstance,
+                      title: isSelf ? 'Your Location' : undefined,
+                      zIndex: isSelf ? 80 : 50,
+                      icon: makeFallbackMarkerIcon(window.google.maps, {
+                          fill: isSelf ? '#f5c542' : '#22d3ee',
+                          border: '#ffffff',
+                          size: isSelf ? 14 : 12,
+                          glow: isSelf ? 'rgba(245,197,66,0.45)' : 'rgba(34,211,238,0.4)',
+                      }),
+                  })
+              }
+
+              if (marker) userMarkersRef.current.push(marker)
 
               // Render translucent GPS Accuracy Halo around the user's own marker
               if (isSelf && window.google.maps.Circle) {
@@ -761,6 +1037,13 @@ export default function Map({ currentUser, onViewEntity }) {
       }
 
       return () => {
+          userMarkersRef.current.forEach(marker => {
+              try {
+                  if (typeof marker.setMap === 'function') marker.setMap(null)
+                  else marker.map = null
+              } catch {}
+          })
+          userMarkersRef.current = []
           if (accuracyCircleRef.current) {
               accuracyCircleRef.current.setMap(null)
               accuracyCircleRef.current = null
@@ -922,6 +1205,7 @@ export default function Map({ currentUser, onViewEntity }) {
       const { data, error } = await supabase.from('geo_gifts').insert([submitPayload]).select()
       if (!error && data) {
           setGeoGifts(prev => [...prev, data[0]])
+          setAdminGiftCoords(null)
           setShowAdminGiftModal(false)
           alert("Admin Geo-Gift deployed!")
       } else {
@@ -930,12 +1214,12 @@ export default function Map({ currentUser, onViewEntity }) {
   }
 
   const handleForceRegenerate = async () => {
-      if (!window.confirm("This will wipe all current Geo-Gifts and respawn new ones within 100ft of existing venues (prioritizing venues with events today). Proceed?")) return;
+      if (!window.confirm("This will wipe all current Geo-Gifts and respawn fresh ones (max 7 per Main City, max 4 per Lesser City, strictly 1 per Venue). Proceed?")) return;
       
-      const spawned = await spawnDailyVenueGeoGifts(venues, { notifyUsers: true, forceBroadcast: true })
+      const spawned = await spawnDailyVenueGeoGifts(venues, { notifyUsers: true, forceBroadcast: true, existingValidCount: geoGifts.length })
       if (spawned.length > 0) {
           setGeoGifts(spawned)
-          alert(`Success! ${spawned.length} new venue Geo-Gifts have dropped within 100ft of venues & users were notified.`)
+          alert(`Success! ${spawned.length} new venue Geo-Gifts dropped (max 7/Main City, 4/Lesser City, 1/Venue) & users were notified.`)
       } else {
           // Fallback to RPC if direct insert was blocked by RLS
           const { error } = await supabase.rpc('regenerate_daily_gifts')
@@ -1001,19 +1285,25 @@ export default function Map({ currentUser, onViewEntity }) {
           
           {/* ADMIN ONLY DROP & RESPAWN BUTTONS */}
           {currentUser?.account_type === 'Admin' && (
-              <div className="flex gap-2">
-                  <button 
-                      onClick={() => setIsPlacingGift(true)} 
-                      className="flex-1 bg-red-900/30 border border-red-500/50 text-red-400 py-2 rounded-xl text-[10px] font-bold uppercase tracking-widest hover:bg-red-900/50 transition-colors shadow-[0_0_15px_rgba(239,68,68,0.2)]"
-                  >
-                      + Tap-to-Place Cache
-                  </button>
-                  <button 
-                      onClick={handleForceRegenerate} 
-                      className="flex-1 bg-green-900/30 border border-green-500/50 text-green-400 py-2 rounded-xl text-[10px] font-bold uppercase tracking-widest hover:bg-green-900/50 transition-colors shadow-[0_0_15px_rgba(34,197,94,0.2)]"
-                  >
-                      🔄 Force Respawn
-                  </button>
+              <div className="space-y-2">
+                  <div className="flex gap-2">
+                      <button 
+                          onClick={() => setIsPlacingGift(true)} 
+                          className="flex-1 bg-red-900/30 border border-red-500/50 text-red-400 py-2 rounded-xl text-[10px] font-bold uppercase tracking-widest hover:bg-red-900/50 transition-colors shadow-[0_0_15px_rgba(239,68,68,0.2)]"
+                      >
+                          + Tap-to-Place Cache
+                      </button>
+                      <button 
+                          onClick={handleForceRegenerate} 
+                          className="flex-1 bg-green-900/30 border border-green-500/50 text-green-400 py-2 rounded-xl text-[10px] font-bold uppercase tracking-widest hover:bg-green-900/50 transition-colors shadow-[0_0_15px_rgba(34,197,94,0.2)]"
+                      >
+                          🔄 Force Respawn
+                      </button>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-widest text-gray-400 px-1">
+                      <span>📍 {venues.length} Venue Pins Loaded</span>
+                      <span>🎁 {geoGifts.length} Active GeoGifts (7 Main / 4 Lesser / 1 per Venue)</span>
+                  </div>
               </div>
           )}
       </div>

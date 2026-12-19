@@ -13,6 +13,23 @@ import {
   getBlockedUserIdsSet
 } from './utils'
 
+const getSafeHostname = (rawUrl) => {
+  try {
+    return new URL(rawUrl).hostname.replace('www.', '')
+  } catch {
+    return rawUrl || ''
+  }
+}
+
+const REACTION_LABELS = {
+  '❤️': 'Liked',
+  '🔥': 'Fire',
+  '😂': 'Haha',
+  '🍻': 'Cheers',
+  '🙌': 'Hype',
+  '😮': 'Whoa',
+}
+
 const LinkPreview = ({ url }) => {
   const [preview, setPreview] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -83,7 +100,7 @@ const LinkPreview = ({ url }) => {
           </p>
         )}
         <span className="text-[9px] font-bold uppercase tracking-widest mt-1.5 block" style={{ color: 'rgba(255,255,255,0.3)' }}>
-          {new URL(url).hostname.replace('www.', '')}
+          {getSafeHostname(url)}
         </span>
       </div>
     </a>
@@ -141,25 +158,76 @@ function CommentIcon() {
   )
 }
 
-function groupReactionRows(rows, currentUserId) {
-  const byEmoji = {}
-  ;(rows || []).forEach(r => {
+/**
+ * Unifies legacy post_likes rows and __POST_REACTION__ rows so each user
+ * can only count ONCE per post (strictly 1 like/reaction per user).
+ */
+function buildUnifiedPostReactions(likeUserIds, reactionRows, currentUserId) {
+  const byUser = new Map()
+  ;(likeUserIds || []).forEach(uid => {
+    if (!uid) return
+    byUser.set(String(uid), { emoji: '❤️', source: 'like' })
+  })
+  ;(reactionRows || []).forEach(r => {
     const parsed = parseReactionRecord(r.content)
-    if (!parsed) return
-    const emoji = parsed.emoji
-    if (!byEmoji[emoji]) {
-      byEmoji[emoji] = { emoji, count: 0, userRowId: null }
+    if (!parsed || !r.user_id) return
+    byUser.set(String(r.user_id), { emoji: parsed.emoji, source: 'reaction', rowId: r.id })
+  })
+
+  const byEmoji = {}
+  const myUid = currentUserId ? String(currentUserId) : null
+  byUser.forEach((entry, uid) => {
+    if (!byEmoji[entry.emoji]) {
+      byEmoji[entry.emoji] = { emoji: entry.emoji, count: 0, isMine: false }
     }
-    byEmoji[emoji].count += 1
-    if (r.user_id === currentUserId) {
-      byEmoji[emoji].userRowId = r.id
+    byEmoji[entry.emoji].count += 1
+    if (myUid && uid === myUid) {
+      byEmoji[entry.emoji].isMine = true
     }
   })
-  return Object.values(byEmoji).sort((a, b) => b.count - a.count)
+
+  const grouped = Object.values(byEmoji).sort((a, b) => b.count - a.count)
+  const myEntry = myUid ? byUser.get(myUid) : null
+  return {
+    totalCount: byUser.size,
+    myEmoji: myEntry?.emoji || null,
+    grouped,
+  }
+}
+
+/**
+ * Unifies comment reactions so each user can only hold 1 reaction per comment.
+ */
+function buildUnifiedCommentReactions(rows, currentUserId) {
+  const byUser = new Map()
+  ;(rows || []).forEach(r => {
+    const parsed = parseReactionRecord(r.content)
+    if (!parsed || !r.user_id) return
+    byUser.set(String(r.user_id), { emoji: parsed.emoji, rowId: r.id })
+  })
+
+  const byEmoji = {}
+  const myUid = currentUserId ? String(currentUserId) : null
+  byUser.forEach((entry, uid) => {
+    if (!byEmoji[entry.emoji]) {
+      byEmoji[entry.emoji] = { emoji: entry.emoji, count: 0, isMine: false }
+    }
+    byEmoji[entry.emoji].count += 1
+    if (myUid && uid === myUid) {
+      byEmoji[entry.emoji].isMine = true
+    }
+  })
+
+  const grouped = Object.values(byEmoji).sort((a, b) => b.count - a.count)
+  const myEntry = myUid ? byUser.get(myUid) : null
+  return {
+    totalCount: byUser.size,
+    myEmoji: myEntry?.emoji || null,
+    grouped,
+  }
 }
 
 export default function FeedPost({ item, currentUser, onViewEntity }) {
-  const [liked, setLiked] = useState(() => Boolean(item?.data?.initialLiked))
   const [reportTarget, setReportTarget] = useState(null) // { targetType, targetId, targetAuthorId, targetAuthorName, contentExcerpt }
   const [blockedIds, setBlockedIds] = useState(() => getBlockedUserIdsSet(currentUser))
 
@@ -172,12 +240,24 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
     window.addEventListener('bhnl-blocked-users-changed', onBlockedChange)
     return () => window.removeEventListener('bhnl-blocked-users-changed', onBlockedChange)
   }, [currentUser])
-  const [likeCount, setLikeCount] = useState(() => item?.data?.initialLikeCount ?? 0)
+
+  const [postLikeUserIds, setPostLikeUserIds] = useState(() => {
+    if (Array.isArray(item?.data?.initialPostLikeUserIds)) return item.data.initialPostLikeUserIds
+    const fallback = []
+    if (item?.data?.initialLiked && currentUser?.id) fallback.push(currentUser.id)
+    const extraCount = Math.max(0, (item?.data?.initialLikeCount || 0) - fallback.length)
+    for (let i = 0; i < extraCount; i++) fallback.push(`__anon_like_${i}`)
+    return fallback
+  })
   const [showComments, setShowComments] = useState(false)
   const [comments, setComments] = useState([])
   const [commentReactionRows, setCommentReactionRows] = useState([])
   const [postReactionRows, setPostReactionRows] = useState(() => item?.data?.initialPostReactionRows || [])
   const [openPickerTarget, setOpenPickerTarget] = useState(null) // null | 'post' | comment.id
+  const postReactBusyRef = useRef(false)
+  const commentReactBusyRef = useRef(new Set())
+  const longPressTimerRef = useRef(null)
+  const longPressTriggeredRef = useRef(false)
 
   const [newComment, setNewComment] = useState('')
   const [commentMediaFile, setCommentMediaFile] = useState(null)
@@ -190,6 +270,12 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
   const [isDeleted, setIsDeleted] = useState(false)
   const [commentCount, setCommentCount] = useState(() => item?.data?.initialCommentCount ?? 0)
   const commentFileInputRef = useRef(null)
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current)
+    }
+  }, [])
 
   // Close open emoji reaction picker when clicking or tapping anywhere outside of it
   useEffect(() => {
@@ -214,9 +300,8 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
   useEffect(() => {
     if (!item?.data?.id || !currentUser?.id) return
     // Use batch-loaded counts from MainFeed when available
-    if (item?.data?.initialLikeCount !== undefined) {
-      setLiked(Boolean(item.data.initialLiked))
-      setLikeCount(item.data.initialLikeCount)
+    if (Array.isArray(item?.data?.initialPostLikeUserIds)) {
+      setPostLikeUserIds(item.data.initialPostLikeUserIds)
       setCommentCount(item.data.initialCommentCount ?? 0)
       if (Array.isArray(item.data.initialPostReactionRows)) {
         setPostReactionRows(item.data.initialPostReactionRows)
@@ -226,13 +311,12 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
 
     let isMounted = true
     Promise.all([
-      supabase.from('post_likes').select('id').eq('post_id', item.data.id).eq('user_id', currentUser.id).maybeSingle(),
-      supabase.from('post_likes').select('*', { count: 'exact', head: true }).eq('post_id', item.data.id),
+      supabase.from('post_likes').select('user_id').eq('post_id', item.data.id),
       supabase.from('comments').select('id, user_id, content, reply_to_id').eq('post_id', item.data.id),
-    ]).then(([likeStatus, likesRes, commentsRes]) => {
+    ]).then(([likesRes, commentsRes]) => {
       if (!isMounted) return
-      if (likeStatus.data) setLiked(true)
-      setLikeCount(likesRes.count || 0)
+      const uniqueLikers = [...new Set((likesRes.data || []).map(l => l.user_id).filter(Boolean))]
+      setPostLikeUserIds(uniqueLikers)
       const allRows = commentsRes.data || []
       const realCommentsCount = allRows.filter(c => !isReactionRecord(c.content)).length
       const postReacts = allRows.filter(c => !c.reply_to_id && parseReactionRecord(c.content)?.scope === 'post')
@@ -243,8 +327,7 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
     return () => { isMounted = false }
   }, [
     item?.data?.id,
-    item?.data?.initialLiked,
-    item?.data?.initialLikeCount,
+    item?.data?.initialPostLikeUserIds,
     item?.data?.initialCommentCount,
     item?.data?.initialPostReactionRows,
     currentUser?.id
@@ -275,27 +358,17 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
     setShowComments(!showComments)
   }
 
-  const handleLike = async () => {
-    if (!currentUser?.id) return
-    if (liked) {
-      await supabase.from('post_likes').delete().eq('post_id', item.data.id).eq('user_id', currentUser.id)
-      setLikeCount(p => Math.max(0, p - 1))
-    } else {
-      await supabase.from('post_likes').insert([{ post_id: item.data.id, user_id: currentUser.id }])
-      setLikeCount(p => p + 1)
-    }
-    setLiked(!liked)
-  }
-
   const removeReactionRowSafely = async (rowId) => {
-    const { error: delErr } = await supabase
+    if (!rowId || String(rowId).startsWith('temp-')) return
+    const { data: deletedRows, error: delErr } = await supabase
       .from('comments')
       .delete()
       .eq('id', rowId)
       .eq('user_id', currentUser.id)
+      .select('id')
 
-    if (delErr) {
-      // Fallback if RLS restricts DELETE on comments
+    if (delErr || !deletedRows || deletedRows.length === 0) {
+      // Fallback if RLS restricts DELETE on comments (silent 0-row delete or explicit error)
       await supabase
         .from('comments')
         .update({ content: '__REACTION__:REMOVED' })
@@ -304,109 +377,212 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
     }
   }
 
-  const handleTogglePostReaction = async (emoji) => {
-    if (!currentUser?.id) return
+  /**
+   * Unified single-reaction handler for status posts.
+   * Strictly enforces at most 1 Like/Reaction per user per post:
+   * - Tapping the already-active reaction (or clicking the main button while reacted) removes it.
+   * - Picking a different emoji replaces the user's previous reaction instead of stacking.
+   */
+  const handleSelectPostReaction = async (chosenEmoji, { isMainToggle = false } = {}) => {
+    if (!currentUser?.id || postReactBusyRef.current) return
+    postReactBusyRef.current = true
     setOpenPickerTarget(null)
 
-    const existing = postReactionRows.find(
-      r => r.user_id === currentUser.id && parseReactionRecord(r.content)?.emoji === emoji
-    )
+    try {
+      const uid = String(currentUser.id)
+      const currentUnified = buildUnifiedPostReactions(postLikeUserIds, postReactionRows, currentUser.id)
+      const previousEmoji = currentUnified.myEmoji
+      const hadPostLike = postLikeUserIds.some(id => String(id) === uid)
+      const myExistingReactionRows = postReactionRows.filter(
+        r => String(r.user_id) === uid && parseReactionRecord(r.content)?.scope === 'post'
+      )
 
-    if (existing) {
-      setPostReactionRows(prev => prev.filter(r => r.id !== existing.id))
-      await removeReactionRowSafely(existing.id)
-      return
-    }
+      const shouldRemove = isMainToggle
+        ? Boolean(previousEmoji)
+        : previousEmoji === chosenEmoji
 
-    const tempId = `temp-pr-${Date.now()}`
-    const optimisticRow = {
-      id: tempId,
-      post_id: item.data.id,
-      user_id: currentUser.id,
-      reply_to_id: null,
-      content: `__POST_REACTION__:${emoji}`
-    }
-    setPostReactionRows(prev => [...prev, optimisticRow])
+      if (shouldRemove) {
+        // Optimistic clear of ALL like/reaction state for this user on this post
+        setPostLikeUserIds(prev => prev.filter(id => String(id) !== uid))
+        setPostReactionRows(prev => prev.filter(r => String(r.user_id) !== uid))
 
-    const { data: inserted, error } = await supabase
-      .from('comments')
-      .insert([{
-        post_id: item.data.id,
-        user_id: currentUser.id,
-        content: `__POST_REACTION__:${emoji}`
-      }])
-      .select('id, post_id, user_id, reply_to_id, content')
-      .single()
+        if (hadPostLike) {
+          await supabase.from('post_likes').delete().eq('post_id', item.data.id).eq('user_id', currentUser.id)
+        }
+        for (const row of myExistingReactionRows) {
+          await removeReactionRowSafely(row.id)
+        }
+        return
+      }
 
-    if (error) {
-      setPostReactionRows(prev => prev.filter(r => r.id !== tempId))
-      toast.error('Could not save reaction: ' + error.message)
-      return
-    }
+      const targetEmoji = chosenEmoji || '❤️'
 
-    setPostReactionRows(prev => prev.map(r => (r.id === tempId ? inserted : r)))
+      // Clear any previous reactions first so the user holds strictly ONE reaction on this post
+      if (targetEmoji === '❤️') {
+        setPostReactionRows(prev => prev.filter(r => String(r.user_id) !== uid))
+        setPostLikeUserIds(prev => (prev.some(id => String(id) === uid) ? prev : [...prev, currentUser.id]))
 
-    if (item.data.author_id && item.data.author_id !== currentUser.id) {
-      await supabase.from('notifications').insert([{
-        user_id: item.data.author_id,
-        title: 'Post Reaction',
-        content: `${currentUser.username || 'Someone'} reacted ${emoji} to your post.`
-      }])
+        for (const row of myExistingReactionRows) {
+          await removeReactionRowSafely(row.id)
+        }
+
+        if (!hadPostLike) {
+          const { error: likeErr } = await supabase
+            .from('post_likes')
+            .insert([{ post_id: item.data.id, user_id: currentUser.id }])
+          if (likeErr && likeErr.code !== '23505') {
+            setPostLikeUserIds(prev => prev.filter(id => String(id) !== uid))
+            toast.error('Could not save like: ' + likeErr.message)
+            return
+          }
+        }
+      } else {
+        const tempId = `temp-pr-${Date.now()}`
+        const optimisticRow = {
+          id: tempId,
+          post_id: item.data.id,
+          user_id: currentUser.id,
+          reply_to_id: null,
+          content: `__POST_REACTION__:${targetEmoji}`
+        }
+
+        // Optimistically remove prior like/reaction & insert the single chosen reaction
+        setPostLikeUserIds(prev => prev.filter(id => String(id) !== uid))
+        setPostReactionRows(prev => [...prev.filter(r => String(r.user_id) !== uid), optimisticRow])
+
+        if (hadPostLike) {
+          await supabase.from('post_likes').delete().eq('post_id', item.data.id).eq('user_id', currentUser.id)
+        }
+        for (const row of myExistingReactionRows) {
+          await removeReactionRowSafely(row.id)
+        }
+
+        const { data: inserted, error } = await supabase
+          .from('comments')
+          .insert([{
+            post_id: item.data.id,
+            user_id: currentUser.id,
+            content: `__POST_REACTION__:${targetEmoji}`
+          }])
+          .select('id, post_id, user_id, reply_to_id, content')
+          .single()
+
+        if (error) {
+          setPostReactionRows(prev => prev.filter(r => r.id !== tempId))
+          toast.error('Could not save reaction: ' + error.message)
+          return
+        }
+
+        setPostReactionRows(prev => prev.map(r => (r.id === tempId ? inserted : r)))
+      }
+
+      // Only notify post author on fresh reaction (switching emojis won't spam duplicate alerts)
+      if (!previousEmoji && item.data.author_id && item.data.author_id !== currentUser.id) {
+        await supabase.from('notifications').insert([{
+          user_id: item.data.author_id,
+          title: targetEmoji === '❤️' ? 'Post Liked' : 'Post Reaction',
+          content: targetEmoji === '❤️'
+            ? `${currentUser.username || 'Someone'} liked your post.`
+            : `${currentUser.username || 'Someone'} reacted ${targetEmoji} to your post.`
+        }])
+      }
+    } finally {
+      postReactBusyRef.current = false
     }
   }
 
-  const handleToggleCommentReaction = async (comment, emoji = '❤️') => {
+  /**
+   * Unified single-reaction handler for comments (strictly 1 reaction per user per comment).
+   */
+  const handleSelectCommentReaction = async (comment, chosenEmoji = '❤️', { isMainToggle = false } = {}) => {
     if (!currentUser?.id || !comment?.id) return
+    const cid = String(comment.id)
+    if (commentReactBusyRef.current.has(cid)) return
+    commentReactBusyRef.current.add(cid)
     setOpenPickerTarget(null)
 
-    const existing = commentReactionRows.find(
-      r =>
-        String(r.reply_to_id) === String(comment.id) &&
-        r.user_id === currentUser.id &&
-        parseReactionRecord(r.content)?.emoji === emoji
-    )
+    try {
+      const uid = String(currentUser.id)
+      const cRows = commentReactionRows.filter(r => String(r.reply_to_id) === cid)
+      const currentUnified = buildUnifiedCommentReactions(cRows, currentUser.id)
+      const previousEmoji = currentUnified.myEmoji
+      const myExistingRows = cRows.filter(r => String(r.user_id) === uid)
 
-    if (existing) {
-      setCommentReactionRows(prev => prev.filter(r => r.id !== existing.id))
-      await removeReactionRowSafely(existing.id)
-      return
-    }
+      const shouldRemove = isMainToggle
+        ? Boolean(previousEmoji)
+        : previousEmoji === chosenEmoji
 
-    const tempId = `temp-cr-${Date.now()}`
-    const optimisticRow = {
-      id: tempId,
-      post_id: item.data.id,
-      user_id: currentUser.id,
-      reply_to_id: comment.id,
-      content: `__REACTION__:${emoji}`
-    }
-    setCommentReactionRows(prev => [...prev, optimisticRow])
+      if (shouldRemove) {
+        setCommentReactionRows(prev => prev.filter(r => !(String(r.reply_to_id) === cid && String(r.user_id) === uid)))
+        for (const row of myExistingRows) {
+          await removeReactionRowSafely(row.id)
+        }
+        return
+      }
 
-    const { data: inserted, error } = await supabase
-      .from('comments')
-      .insert([{
+      const targetEmoji = chosenEmoji || '❤️'
+      const tempId = `temp-cr-${Date.now()}`
+      const optimisticRow = {
+        id: tempId,
         post_id: item.data.id,
         user_id: currentUser.id,
         reply_to_id: comment.id,
-        content: `__REACTION__:${emoji}`
-      }])
-      .select('id, post_id, user_id, reply_to_id, content')
-      .single()
+        content: `__REACTION__:${targetEmoji}`
+      }
 
-    if (error) {
-      setCommentReactionRows(prev => prev.filter(r => r.id !== tempId))
-      toast.error('Could not save reaction: ' + error.message)
-      return
+      setCommentReactionRows(prev => [
+        ...prev.filter(r => !(String(r.reply_to_id) === cid && String(r.user_id) === uid)),
+        optimisticRow
+      ])
+
+      for (const row of myExistingRows) {
+        await removeReactionRowSafely(row.id)
+      }
+
+      const { data: inserted, error } = await supabase
+        .from('comments')
+        .insert([{
+          post_id: item.data.id,
+          user_id: currentUser.id,
+          reply_to_id: comment.id,
+          content: `__REACTION__:${targetEmoji}`
+        }])
+        .select('id, post_id, user_id, reply_to_id, content')
+        .single()
+
+      if (error) {
+        setCommentReactionRows(prev => prev.filter(r => r.id !== tempId))
+        toast.error('Could not save reaction: ' + error.message)
+        return
+      }
+
+      setCommentReactionRows(prev => prev.map(r => (r.id === tempId ? inserted : r)))
+
+      if (!previousEmoji && comment.user_id && comment.user_id !== currentUser.id) {
+        await supabase.from('notifications').insert([{
+          user_id: comment.user_id,
+          title: 'Comment Reaction',
+          content: `${currentUser.username || 'Someone'} reacted ${targetEmoji} to your comment.`
+        }])
+      }
+    } finally {
+      commentReactBusyRef.current.delete(cid)
     }
+  }
 
-    setCommentReactionRows(prev => prev.map(r => (r.id === tempId ? inserted : r)))
+  const startLongPressPicker = (target) => {
+    longPressTriggeredRef.current = false
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current)
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTriggeredRef.current = true
+      setOpenPickerTarget(target)
+    }, 360)
+  }
 
-    if (comment.user_id && comment.user_id !== currentUser.id) {
-      await supabase.from('notifications').insert([{
-        user_id: comment.user_id,
-        title: 'Comment Reaction',
-        content: `${currentUser.username || 'Someone'} reacted ${emoji} to your comment.`
-      }])
+  const cancelLongPressPicker = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current)
+      longPressTimerRef.current = null
     }
   }
 
@@ -532,19 +708,23 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
   }
 
   const canDelete = currentUser?.account_type === 'Admin' || currentUser?.id === item.data.author_id
-  const groupedPostReactions = groupReactionRows(postReactionRows, currentUser?.id)
+  const unifiedPostReactions = buildUnifiedPostReactions(postLikeUserIds, postReactionRows, currentUser?.id)
+  const myPostEmoji = unifiedPostReactions.myEmoji
+  const groupedPostReactions = unifiedPostReactions.grouped
+  const totalPostReactions = unifiedPostReactions.totalCount
   const canSubmitComment = Boolean(newComment.trim() || commentMediaFile || commentGifUrl.trim())
 
   if (isDeleted) return null
 
   return (
     <article
-      className="feed-card rounded-2xl overflow-hidden mb-4 transition-all duration-200 hover:translate-y-[-1px] animate-[fadeIn_0.25s_ease-out]"
+      className="feed-card rounded-2xl overflow-visible mb-4 transition-all duration-200 hover:translate-y-[-1px] animate-[fadeIn_0.25s_ease-out]"
       style={{
         background: 'rgba(255,255,255,0.04)',
         border: '1px solid rgba(255,255,255,0.08)',
         backdropFilter: 'blur(16px)',
         boxShadow: '0 4px 24px rgba(0,0,0,0.3)',
+        contentVisibility: 'visible',
       }}
     >
       {/* Post Header */}
@@ -629,20 +809,21 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
         </div>
       )}
 
-      {/* Post Emoji Reaction Pills */}
+      {/* Unified Post Reaction Breakdown Pills (tap any emoji to switch/toggle your 1 reaction) */}
       {groupedPostReactions.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 px-4 pb-2.5">
           {groupedPostReactions.map(r => (
             <button
               key={`post-react-${r.emoji}`}
               type="button"
-              onClick={() => handleTogglePostReaction(r.emoji)}
+              onClick={() => handleSelectPostReaction(r.emoji)}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold transition-all active:scale-95"
               style={{
-                background: r.userRowId ? 'rgba(79,140,255,0.2)' : 'rgba(255,255,255,0.06)',
-                border: r.userRowId ? '1px solid rgba(79,140,255,0.55)' : '1px solid rgba(255,255,255,0.1)',
-                color: r.userRowId ? '#fff' : 'rgba(255,255,255,0.7)',
+                background: r.isMine ? 'rgba(245,85,122,0.2)' : 'rgba(255,255,255,0.06)',
+                border: r.isMine ? '1px solid rgba(245,85,122,0.55)' : '1px solid rgba(255,255,255,0.1)',
+                color: r.isMine ? '#fff' : 'rgba(255,255,255,0.72)',
               }}
+              title={r.isMine ? 'Tap to remove your reaction' : `Tap to react with ${r.emoji}`}
             >
               <span>{r.emoji}</span>
               <span>{r.count}</span>
@@ -651,63 +832,109 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
         </div>
       )}
 
-      {/* Action Bar */}
+      {/* Action Bar: Singular Combined Like / React Control + Reply */}
       <div
         className="flex items-center justify-between gap-3 px-4 py-3 relative"
         style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}
       >
-        <div className="flex items-center gap-5">
-          <button
-            onClick={handleLike}
-            className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider transition-all duration-150 hover:scale-105 active:scale-95"
-            style={{ color: liked ? '#f5557a' : 'rgba(255,255,255,0.4)' }}
-          >
-            <HeartIcon filled={liked} />
-            <span>{likeCount}</span>
-          </button>
-
-          <button
-            type="button"
+        <div className="flex items-center gap-4">
+          {/* Singular Combined Like + React Pill */}
+          <div
             data-reaction-picker="true"
-            onClick={() => setOpenPickerTarget(prev => (prev === 'post' ? null : 'post'))}
-            className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider transition-all duration-150 hover:scale-105 active:scale-95"
-            style={{ color: openPickerTarget === 'post' ? '#f5c542' : 'rgba(255,255,255,0.4)' }}
+            className="inline-flex items-center rounded-full overflow-hidden transition-all"
+            style={{
+              background: myPostEmoji ? 'rgba(245,85,122,0.16)' : 'rgba(255,255,255,0.05)',
+              border: myPostEmoji
+                ? '1px solid rgba(245,85,122,0.45)'
+                : openPickerTarget === 'post'
+                  ? '1px solid rgba(245,197,66,0.55)'
+                  : '1px solid rgba(255,255,255,0.1)',
+            }}
           >
-            <span className="text-sm leading-none">😊</span>
-            <span>React</span>
-          </button>
+            <button
+              type="button"
+              onMouseDown={() => startLongPressPicker('post')}
+              onMouseUp={cancelLongPressPicker}
+              onMouseLeave={cancelLongPressPicker}
+              onTouchStart={() => startLongPressPicker('post')}
+              onTouchEnd={cancelLongPressPicker}
+              onTouchCancel={cancelLongPressPicker}
+              onClick={() => {
+                if (longPressTriggeredRef.current) {
+                  longPressTriggeredRef.current = false
+                  return
+                }
+                handleSelectPostReaction(myPostEmoji || '❤️', { isMainToggle: true })
+              }}
+              className="flex items-center gap-1.5 pl-3 pr-2 py-1.5 text-[11px] font-bold uppercase tracking-wider transition-all active:scale-95"
+              style={{ color: myPostEmoji ? '#ff7a98' : 'rgba(255,255,255,0.68)' }}
+              title={myPostEmoji ? 'Tap to remove or hold/tap arrow to change reaction' : 'Tap to Like or hold/tap arrow to pick a reaction'}
+            >
+              {myPostEmoji ? (
+                myPostEmoji === '❤️' ? <HeartIcon filled size={15} /> : <span className="text-sm leading-none">{myPostEmoji}</span>
+              ) : (
+                <HeartIcon filled={false} size={15} />
+              )}
+              <span>{myPostEmoji ? (REACTION_LABELS[myPostEmoji] || 'Reacted') : 'Like'}</span>
+              {totalPostReactions > 0 && (
+                <span className="text-[10px] opacity-80">({totalPostReactions})</span>
+              )}
+            </button>
+            <button
+              type="button"
+              data-reaction-picker="true"
+              aria-label="Choose Reaction"
+              onClick={() => setOpenPickerTarget(prev => (prev === 'post' ? null : 'post'))}
+              className="px-2 py-1.5 text-[10px] font-bold transition-colors hover:bg-white/10"
+              style={{
+                borderLeft: '1px solid rgba(255,255,255,0.1)',
+                color: openPickerTarget === 'post' ? '#f5c542' : 'rgba(255,255,255,0.55)',
+              }}
+              title="Choose reaction emoji"
+            >
+              ▾
+            </button>
+          </div>
 
           <button
             onClick={toggleComments}
             className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider transition-all duration-150 hover:scale-105 active:scale-95"
-            style={{ color: showComments ? '#4f8cff' : 'rgba(255,255,255,0.4)' }}
+            style={{ color: showComments ? '#4f8cff' : 'rgba(255,255,255,0.45)' }}
           >
             <CommentIcon />
             <span>{commentCount > 0 ? `${commentCount} ${commentCount === 1 ? 'Reply' : 'Replies'}` : 'Reply'}</span>
           </button>
         </div>
 
-        {/* Inline Post Reaction Picker */}
+        {/* Inline Unified Post Reaction Picker */}
         {openPickerTarget === 'post' && (
           <div
             data-reaction-picker="true"
-            className="absolute left-4 bottom-12 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full animate-scale-in"
+            className="absolute left-4 bottom-14 z-50 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full animate-scale-in"
             style={{
-              background: 'rgba(10,16,32,0.96)',
-              border: '1px solid rgba(255,255,255,0.16)',
-              boxShadow: '0 10px 30px rgba(0,0,0,0.6)',
+              background: 'rgba(10,16,32,0.98)',
+              border: '1px solid rgba(255,255,255,0.2)',
+              boxShadow: '0 12px 32px rgba(0,0,0,0.75)',
             }}
           >
-            {SOCIAL_REACTIONS.map(emoji => (
-              <button
-                key={`post-pick-${emoji}`}
-                type="button"
-                onClick={() => handleTogglePostReaction(emoji)}
-                className="w-8 h-8 rounded-full hover:bg-white/10 active:scale-90 flex items-center justify-center text-lg transition-transform"
-              >
-                {emoji}
-              </button>
-            ))}
+            {SOCIAL_REACTIONS.map(emoji => {
+              const isSelected = myPostEmoji === emoji
+              return (
+                <button
+                  key={`post-pick-${emoji}`}
+                  type="button"
+                  onClick={() => handleSelectPostReaction(emoji)}
+                  className={`w-9 h-9 rounded-full active:scale-90 flex items-center justify-center text-lg transition-all ${
+                    isSelected
+                      ? 'bg-[#f5557a]/30 ring-2 ring-[#f5557a] scale-110'
+                      : 'hover:bg-white/10 hover:scale-110'
+                  }`}
+                  title={isSelected ? `Remove ${REACTION_LABELS[emoji] || emoji}` : (REACTION_LABELS[emoji] || emoji)}
+                >
+                  {emoji}
+                </button>
+              )
+            })}
           </div>
         )}
       </div>
@@ -722,9 +949,9 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
             {comments.filter(c => !blockedIds.has(String(c.user_id))).map(c => {
               const { cleanText, mediaUrl } = parseCommentMediaAndText(c)
               const cRows = commentReactionRows.filter(r => String(r.reply_to_id) === String(c.id))
-              const grouped = groupReactionRows(cRows, currentUser?.id)
-              const heartEntry = grouped.find(g => g.emoji === '❤️')
-              const isCommentHearted = Boolean(heartEntry?.userRowId)
+              const unifiedComment = buildUnifiedCommentReactions(cRows, currentUser?.id)
+              const grouped = unifiedComment.grouped
+              const myCommentEmoji = unifiedComment.myEmoji
 
               return (
                 <div
@@ -785,12 +1012,12 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
                           <button
                             key={`c-${c.id}-${r.emoji}`}
                             type="button"
-                            onClick={() => handleToggleCommentReaction(c, r.emoji)}
+                            onClick={() => handleSelectCommentReaction(c, r.emoji)}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold transition-all active:scale-95"
                             style={{
-                              background: r.userRowId ? 'rgba(79,140,255,0.22)' : 'rgba(255,255,255,0.06)',
-                              border: r.userRowId ? '1px solid rgba(79,140,255,0.55)' : '1px solid rgba(255,255,255,0.1)',
-                              color: r.userRowId ? '#fff' : 'rgba(255,255,255,0.72)',
+                              background: r.isMine ? 'rgba(245,85,122,0.22)' : 'rgba(255,255,255,0.06)',
+                              border: r.isMine ? '1px solid rgba(245,85,122,0.55)' : '1px solid rgba(255,255,255,0.1)',
+                              color: r.isMine ? '#fff' : 'rgba(255,255,255,0.72)',
                             }}
                           >
                             <span>{r.emoji}</span>
@@ -800,31 +1027,47 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
                       </div>
                     )}
 
-                    {/* Comment Action Row: Time, Like, React, Reply */}
-                    <div className="flex flex-wrap items-center gap-3.5 mt-1.5 ml-1 relative">
+                    {/* Comment Action Row: Time, Combined Like/React, Reply */}
+                    <div className="flex flex-wrap items-center gap-3 mt-1.5 ml-1 relative">
                       <span className="text-[9px] font-bold uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.25)' }}>
                         {timeAgo(c.created_at)}
                       </span>
 
-                      <button
-                        type="button"
-                        onClick={() => handleToggleCommentReaction(c, '❤️')}
-                        className="inline-flex items-center gap-1 text-[9px] font-bold uppercase tracking-wider transition-all active:scale-95"
-                        style={{ color: isCommentHearted ? '#f5557a' : 'rgba(255,255,255,0.4)' }}
-                      >
-                        <HeartIcon filled={isCommentHearted} size={11} />
-                        <span>{isCommentHearted ? 'Liked' : 'Like'}</span>
-                      </button>
-
-                      <button
-                        type="button"
+                      <div
                         data-reaction-picker="true"
-                        onClick={() => setOpenPickerTarget(prev => (prev === c.id ? null : c.id))}
-                        className="text-[9px] font-bold uppercase tracking-wider transition-colors"
-                        style={{ color: openPickerTarget === c.id ? '#f5c542' : 'rgba(255,255,255,0.4)' }}
+                        className="inline-flex items-center rounded-full overflow-hidden"
+                        style={{
+                          background: myCommentEmoji ? 'rgba(245,85,122,0.16)' : 'rgba(255,255,255,0.05)',
+                          border: myCommentEmoji ? '1px solid rgba(245,85,122,0.4)' : '1px solid rgba(255,255,255,0.1)',
+                        }}
                       >
-                        😊 React
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectCommentReaction(c, myCommentEmoji || '❤️', { isMainToggle: true })}
+                          className="inline-flex items-center gap-1 pl-2 pr-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider transition-all active:scale-95"
+                          style={{ color: myCommentEmoji ? '#ff7a98' : 'rgba(255,255,255,0.55)' }}
+                        >
+                          {myCommentEmoji ? (
+                            myCommentEmoji === '❤️' ? <HeartIcon filled size={10} /> : <span className="text-xs leading-none">{myCommentEmoji}</span>
+                          ) : (
+                            <HeartIcon filled={false} size={10} />
+                          )}
+                          <span>{myCommentEmoji ? (REACTION_LABELS[myCommentEmoji] || 'Reacted') : 'Like'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-reaction-picker="true"
+                          aria-label="Choose comment reaction"
+                          onClick={() => setOpenPickerTarget(prev => (prev === c.id ? null : c.id))}
+                          className="px-1.5 py-0.5 text-[9px] font-bold hover:bg-white/10 transition-colors"
+                          style={{
+                            borderLeft: '1px solid rgba(255,255,255,0.1)',
+                            color: openPickerTarget === c.id ? '#f5c542' : 'rgba(255,255,255,0.45)',
+                          }}
+                        >
+                          ▾
+                        </button>
+                      </div>
 
                       <button
                         type="button"
@@ -858,23 +1101,30 @@ export default function FeedPost({ item, currentUser, onViewEntity }) {
                       {openPickerTarget === c.id && (
                         <div
                           data-reaction-picker="true"
-                          className="absolute left-0 bottom-6 z-30 flex items-center gap-1 px-2 py-1 rounded-full animate-scale-in"
+                          className="absolute left-0 bottom-7 z-50 flex items-center gap-1 px-2 py-1 rounded-full animate-scale-in"
                           style={{
-                            background: 'rgba(10,16,32,0.96)',
-                            border: '1px solid rgba(255,255,255,0.16)',
-                            boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+                            background: 'rgba(10,16,32,0.98)',
+                            border: '1px solid rgba(255,255,255,0.2)',
+                            boxShadow: '0 8px 24px rgba(0,0,0,0.75)',
                           }}
                         >
-                          {SOCIAL_REACTIONS.map(emoji => (
-                            <button
-                              key={`pick-${c.id}-${emoji}`}
-                              type="button"
-                              onClick={() => handleToggleCommentReaction(c, emoji)}
-                              className="w-7 h-7 rounded-full hover:bg-white/10 active:scale-90 flex items-center justify-center text-base transition-transform"
-                            >
-                              {emoji}
-                            </button>
-                          ))}
+                          {SOCIAL_REACTIONS.map(emoji => {
+                            const isSelected = myCommentEmoji === emoji
+                            return (
+                              <button
+                                key={`pick-${c.id}-${emoji}`}
+                                type="button"
+                                onClick={() => handleSelectCommentReaction(c, emoji)}
+                                className={`w-7 h-7 rounded-full active:scale-90 flex items-center justify-center text-base transition-all ${
+                                  isSelected
+                                    ? 'bg-[#f5557a]/30 ring-2 ring-[#f5557a] scale-110'
+                                    : 'hover:bg-white/10 hover:scale-110'
+                                }`}
+                              >
+                                {emoji}
+                              </button>
+                            )
+                          })}
                         </div>
                       )}
                     </div>

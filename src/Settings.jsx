@@ -513,8 +513,8 @@ export default function Settings({ currentUser, setCurrentUser }) {
           id="email-notifications"
           checked={emailNotificationsEnabled}
           onChange={handleEmailNotificationToggle}
-          label="Email Notifications"
-          description="Receive an email copy whenever you get a new notification in the app."
+          label="Email Notification Digests"
+          description="Receive compressed email summaries of your app alerts, sent no sooner than once every 4 hours."
         />
       </Section>
 

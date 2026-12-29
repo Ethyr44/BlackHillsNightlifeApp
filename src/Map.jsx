@@ -415,20 +415,20 @@ export default function Map({ currentUser, onViewEntity }) {
       return copy
     }
 
-    // Group venues by Black Hills city
-    const venuesByCity = new Map()
+    // Group venues by Black Hills city (use plain object — never `new Map()`, which is shadowed by this component's name!)
+    const venuesByCity = Object.create(null)
     validVenues.forEach(v => {
       const info = classifyVenueCity(v)
-      if (!venuesByCity.has(info.city)) {
-        venuesByCity.set(info.city, { city: info.city, limit: info.limit, venues: [] })
+      if (!venuesByCity[info.city]) {
+        venuesByCity[info.city] = { city: info.city, limit: info.limit, venues: [] }
       }
-      venuesByCity.get(info.city).venues.push(v)
+      venuesByCity[info.city].venues.push(v)
     })
 
     // Select up to city.limit unique venues per city (prioritizing venues with events today), strictly 1 gift per venue
     const selectedVenues = []
     const usedVenueIds = new Set()
-    venuesByCity.forEach(({ limit, venues: cityVenues }) => {
+    Object.values(venuesByCity).forEach(({ limit, venues: cityVenues }) => {
       const eventFirst = [
         ...shuffle(cityVenues.filter(v => Boolean(v.eventToday))),
         ...shuffle(cityVenues.filter(v => !v.eventToday)),
@@ -630,27 +630,33 @@ export default function Map({ currentUser, onViewEntity }) {
   }, [])
 
   useEffect(() => {
-    async function init() {
-      await loadMapData({ allowAutoSpawn: true })
-      ensureGoogleMapsLoaded()
-        .then(() => initializeMap())
-        .catch((err) => console.error('Google Maps load error:', err))
-    }
-    init()
+    let cancelled = false
+
+    // Start Google Maps immediately in parallel so data/auto-spawn work can NEVER block map initialization
+    ensureGoogleMapsLoaded()
+      .then(() => {
+        if (!cancelled) initializeMap()
+      })
+      .catch((err) => console.error('Google Maps load error:', err))
+
+    loadMapData({ allowAutoSpawn: true }).catch((err) => {
+      console.error('Map data load error:', err)
+    })
 
     const handleVenuesUpdated = () => {
-      loadMapData({ allowAutoSpawn: false })
+      loadMapData({ allowAutoSpawn: false }).catch((err) => console.error('Map venue reload error:', err))
     }
     window.addEventListener('bhnl-venues-updated', handleVenuesUpdated)
 
     const pagesSub = supabase
       .channel('map-pages-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'pages' }, () => {
-        loadMapData({ allowAutoSpawn: false })
+        loadMapData({ allowAutoSpawn: false }).catch((err) => console.error('Map realtime reload error:', err))
       })
       .subscribe()
 
     return () => {
+      cancelled = true
       window.removeEventListener('bhnl-venues-updated', handleVenuesUpdated)
       supabase.removeChannel(pagesSub)
     }

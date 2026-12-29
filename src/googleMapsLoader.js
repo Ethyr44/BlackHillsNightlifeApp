@@ -11,12 +11,18 @@ export function ensureGoogleMapsLoaded() {
 
   const loadLibraries = async () => {
     if (window.google?.maps?.importLibrary) {
-      const [, , , markerLib] = await Promise.all([
+      const [mapsLib, , , markerLib] = await Promise.all([
         window.google.maps.importLibrary('maps'),
         window.google.maps.importLibrary('places').catch(() => null),
         window.google.maps.importLibrary('geocoding').catch(() => null),
         window.google.maps.importLibrary('marker').catch(() => null),
       ])
+      if (mapsLib?.Map && !window.google.maps.Map) {
+        window.google.maps.Map = mapsLib.Map
+      }
+      if (mapsLib?.ColorScheme && !window.google.maps.ColorScheme) {
+        window.google.maps.ColorScheme = mapsLib.ColorScheme
+      }
       if (markerLib?.AdvancedMarkerElement) {
         cachedAdvancedMarker = markerLib.AdvancedMarkerElement
         if (!window.google.maps.marker) {
